@@ -61,6 +61,20 @@ class PrepareJuceTests(unittest.TestCase):
         self.assertEqual(juce.prepare(self.source, self.output), result)
         self.assertEqual(marker.stat().st_mtime_ns, before)
 
+    def test_copy_keeps_nested_juce_build_modules(self):
+        module = Path('extras/Build/CMake/JUCEModuleSupport.cmake')
+        generated = self.source / 'build'
+        generated.mkdir()
+        (generated / 'CMakeCache.txt').write_text('local build', encoding='utf-8')
+        module_source = self.source / module
+        module_source.parent.mkdir(parents=True)
+        module_source.write_text('# JUCE modules', encoding='utf-8')
+
+        juce.prepare(self.source, self.output)
+
+        self.assertFalse((self.output / 'build').exists())
+        self.assertEqual((self.output / module).read_text(encoding='utf-8'), '# JUCE modules')
+
     def test_modified_upstream_rejected_without_touching_prepared_copy(self):
         juce.prepare(self.source, self.output)
         marker = (self.output / '.d20-sysex-patch.json').read_bytes()

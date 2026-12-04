@@ -72,7 +72,14 @@ def prepare(source, output):
 
 
 def patch_tree(source, output, expected, fingerprint):
-    shutil.copytree(source, output, ignore=shutil.ignore_patterns('.git', 'build', '.DS_Store'))
+    def ignore_copy_entries(directory, names):
+        ignored = {name for name in names if name in {'.git', '.DS_Store'}}
+        # JUCE uses extras/Build for its CMake modules on every platform.
+        if Path(directory) == source:
+            ignored.update(name for name in names if name.casefold() == 'build')
+        return ignored
+
+    shutil.copytree(source, output, ignore=ignore_copy_entries)
     basic = output / 'modules/juce_audio_basics/midi'
     path = basic / 'juce_MidiDataConcatenator.h'
     text = replace_class(read_text(path), 'MidiDataConcatenator',
