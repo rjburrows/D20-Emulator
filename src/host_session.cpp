@@ -288,7 +288,7 @@ void HostSession::readAudio(float* left,float* right,unsigned frames,std::uint64
                             std::uint64_t gen,std::uint64_t streamId,unsigned latency) noexcept {
     if(!(gen&1) || gen!=audioGeneration()) {
         readingValid=false;
-        for(unsigned n=0;n<129 && outputQueue.pop(reading);++n) {}
+        for(unsigned n=0;n<129 && outputQueue->pop(reading);++n) {}
         return;
     }
     if(gen!=readingGeneration || streamId!=readingStream) {
@@ -298,7 +298,7 @@ void HostSession::readAudio(float* left,float* right,unsigned frames,std::uint64
     unsigned offset=0;
     while(offset<frames) {
         const auto target=sampleStart+offset;
-        if(!readingValid) readingValid=outputQueue.pop(reading);
+        if(!readingValid) readingValid=outputQueue->pop(reading);
         unsigned count=frames-offset;
         if(readingValid) {
             const auto start=reading.sampleStart+latency;
@@ -469,7 +469,7 @@ void HostSession::work() {
     const auto flushOutput=[&] {
         if(!fillFrames)return;
         filling.frames=fillFrames;
-        if(!outputQueue.push(filling)) {
+        if(!outputQueue->push(filling)) {
             droppedAudio.fetch_add(1,std::memory_order_relaxed);
             transportFault.store(true,std::memory_order_release);
             generation.fetch_and(~std::uint64_t(1),std::memory_order_release);

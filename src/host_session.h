@@ -114,7 +114,7 @@ private:
     unsigned pendingKeyboardCount=0; // Commands plus scheduled scanner edges; protected by mutex.
     SysexInput sysexInput; // Selected-port FIFO; protected by mutex.
     bool sysexWake=false,sysexResetPending=false,sysexFileInFlight=false;
-    SpscRing<RenderedAudio, 129> outputQueue;
+    std::unique_ptr<SpscRing<RenderedAudio,129>> outputQueue=std::make_unique<SpscRing<RenderedAudio,129>>();
     RenderedAudio reading{}; // exclusively owned by the audio consumer
     bool readingValid = false;
     std::uint64_t readingGeneration = 0, readingStream = 0, readingOrigin = 0;
