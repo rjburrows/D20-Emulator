@@ -1,11 +1,11 @@
 # Roland D-20 emulator
 
-A firmware-driven Roland D-20 emulator by **MIDI Vintage**. **Version 0.1.52 is an
+An independent, firmware-driven Roland D-20 emulator. **Version 0.1.52 is an
 experimental preview**, with Standalone and VST3 builds for macOS/Windows and
 an AU build for macOS. The original firmware drives the panel, sound selection,
 MIDI handling and sequencer. The adapter connects it to LA synthesis, optional
-BOSS reverb and modern audio hosts. MIDI Vintage is an independent project
-intended for personal exploration and demonstration. It has no affiliation
+BOSS reverb and modern audio hosts. This preview is intended for personal
+exploration and demonstration. The project has no affiliation
 with, endorsement from, or sponsorship by Roland Corporation.
 
 Credit for the original Roland D-20 instrument, firmware, factory sound data,

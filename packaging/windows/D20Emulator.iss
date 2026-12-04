@@ -11,8 +11,7 @@
 AppId={{33B4413A-A090-495D-B6F5-D204E6F6CB22}
 AppName=D-20 Emulator
 AppVersion={#ReleaseVersion}
-AppPublisher=MIDI Vintage
-DefaultDirName={autopf}\MIDI Vintage\D-20 Emulator
+DefaultDirName={autopf}\D-20 Emulator
 DefaultGroupName=D-20 Emulator
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin

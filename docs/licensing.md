@@ -1,7 +1,7 @@
 # Copyright and licenses
 
-MIDI Vintage develops D-20 Emulator as an independent open-source project for
-personal exploration and demonstration. That purpose does not restrict the
+D-20 Emulator is an independent open-source project for personal exploration
+and demonstration. That purpose does not restrict the
 permissions granted by the applicable software licenses.
 
 Roland Corporation and the respective rights holders retain their rights in

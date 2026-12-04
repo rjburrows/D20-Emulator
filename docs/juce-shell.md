@@ -142,8 +142,7 @@ cmake --build build/juce --config Release --target D20Emulator_AU -j4
 
 Copy `build/juce/plugin/D20Emulator_artefacts/Release/AU/D-20 Emulator.component`
 into `~/Library/Audio/Plug-Ins/Components/`, then quit/reopen Logic Pro.
-Select the D-20 under **MIDI Vintage** in a Software Instrument track's AU
-instrument menu. If needed, select it in Logic Pro > Settings > Plug-in
+Select D-20 Emulator in a Software Instrument track's AU instrument menu. If needed, select it in Logic Pro > Settings > Plug-in
 Manager and use Reset & Rescan Selection. No plugin installation is performed
 by this build. Apple AU validation requires component discovery after install:
 

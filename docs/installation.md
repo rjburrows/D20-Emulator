@@ -28,7 +28,7 @@ See [building packages](packaging.md) to change deployment targets and rebuild.
    and needs administrator authorization. Documentation/source are installed in
    `/Library/Application Support/D20Emulator/`.
 4. Open the app from Applications, or reopen your DAW and rescan the instrument.
-   Logic Pro uses **AU**, listed under **MIDI Vintage**.
+   Logic Pro uses the **D-20 Emulator Audio Unit**.
 
 Development packages are ad hoc signed and their installer is unsigned unless
 a maintainer signs it. For a package from a source you trust, macOS may offer
@@ -60,7 +60,7 @@ D-20 entry. Fully quit and reopen Logic after replacing a loaded plug-in.
 
 1. Save your work and close the standalone and every DAW.
 2. Run `D20Emulator-…-Setup.exe` and select Standalone and/or VST3.
-3. The default app folder is `C:\Program Files\MIDI Vintage\D-20 Emulator`.
+3. The default app folder is `C:\Program Files\D-20 Emulator`.
    The default plug-in folder is `C:\Program Files\Common Files\VST3`.
    Both can be changed during installation. This installer needs administrator
    authorization. It also installs documentation/source and an uninstaller.
