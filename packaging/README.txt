@@ -17,8 +17,8 @@ Matching project source and license notices are in Documentation/Source and
 Documentation/Licenses. JUCE 8.0.15 is a separately obtainable build dependency.
 
 The core app and plug-ins need no Python, JUCE SDK or developer tools installed.
-FluxEngine is optional and separate; see Installation.md for disk-image features
-that need it. ROMs and user files stay outside the application/install folders.
+FluxEngine is optional and separate. See Installation.md for features that need
+it. The upstream repository is https://github.com/davidgiven/fluxengine. ROMs and user files stay outside the application/install folders.
 
 This independent preview is intended for personal exploration and demonstration. Roland Corporation and the respective rights holders retain
 their rights in the original instrument, firmware, sounds and documentation.

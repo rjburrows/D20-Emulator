@@ -86,7 +86,7 @@ give it byte spans/value objects and explicit results. This avoids packaging a
 Python interpreter/mido into each host, subprocess installation differences,
 and an additional executable dependency for basic reports/export. Python remains
 the reference implementation and research CLI during parity work. Do not embed
-Ghidra or FluxEngine code into these codecs.
+Ghidra or [FluxEngine](https://github.com/davidgiven/fluxengine) code into these codecs.
 
 Avoid maintaining two drifting specifications: record source commit, field
 definitions, ROM hashes/addresses and confidence alongside shared generated

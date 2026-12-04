@@ -3,7 +3,7 @@
 The 43,008-byte emulator All-save fixture is a valid output of the original
 firmware in our tested save/load path. The defect was Tools' fixed-layout
 assumption, not a demonstrated loss of sectors by the floppy controller or
-FluxEngine. Original firmware now saves, reloads and replays both short and
+[FluxEngine](https://github.com/davidgiven/fluxengine). Original firmware now saves, reloads and replays both short and
 long cases, with Tools reading the same musical data. Source files/images are
 not normalized, padded or rewritten by inspection/export.
 

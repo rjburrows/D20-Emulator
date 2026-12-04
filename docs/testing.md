@@ -50,7 +50,7 @@ For a Visual Studio build use the executable under `plugin/Release/` and append
 `.exe`. `D20ShellTest` adds original-firmware boot, sound/MIDI, multiple-instance,
 saved-state, Reverb OFF restoration and stream-change checks when supplied ROMs.
 `D20MidiOutputTest` exercises firmware output and Tools comparisons. Optional
-physical CoreMIDI/FluxEngine checks explicitly report unavailable dependencies.
+physical CoreMIDI/[FluxEngine](https://github.com/davidgiven/fluxengine) checks explicitly report unavailable dependencies.
 Set `D20_TEST_FLUXENGINE` to an installed executable to include CLI integration.
 Standalone audio hardware and a DAW are not exercised by these headless tests.
 

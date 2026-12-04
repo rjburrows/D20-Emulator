@@ -29,7 +29,7 @@ then select an audio output and MIDI input in the standalone audio settings.
 The on-screen keyboard can also play the instrument.
 
 The end-user installation needs no Python, JUCE SDK or developer tools. Some
-floppy-image operations additionally need a separately installed FluxEngine CLI.
+floppy-image operations additionally need a separately installed [FluxEngine](https://github.com/davidgiven/fluxengine) CLI.
 Current development packages are not publicly signed/notarized. See
 [installation, updates and removal](docs/installation.md) for all requirements.
 

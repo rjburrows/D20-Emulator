@@ -11,7 +11,7 @@ Open a native All (.111), Song (.222), Sound (.333) or Rhythm (.444) file;
 select a native file from a mounted floppy snapshot; or capture Current instance.
 A loaded instance is captured automatically when first opening Tools without a
 source. Source captures are immutable: click Current instance again after edits.
-The mounted-floppy operation reads a private image copy through FluxEngine;
+The mounted-floppy operation reads a private image copy through [FluxEngine](https://github.com/davidgiven/fluxengine);
 it does not write the running disk. Source files remain unchanged.
 
 Note export needs native sequencer data: Song/All for Song, and Rhythm/Song/All

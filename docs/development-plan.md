@@ -986,7 +986,7 @@ Disk SONG persistence and automatic host synchronization remain unfinished.
 ## Virtual disk contract and initial safety correction
 
 User selected FluxEngine-compatible D-20 `.img` as the external format, with
-FluxEngine installed separately and used only for creation/external file
+[FluxEngine](https://github.com/davidgiven/fluxengine) installed separately and used only for creation/external file
 operations. Provide a configurable CLI location, dependency-gated operations,
 Create/Insert/Eject/Refresh/Save As, an external image library, accessible native
 file views, and embedded project disk snapshots. User clarified that no default

@@ -124,7 +124,7 @@ That guide also covers safe pacing and input errors.
 ## Optional floppy-image support
 
 Core playback, native MIDI/SysEx and Tools exports do not need an external CLI.
-Floppy-image operations that invoke FluxEngine require a separately installed,
+Floppy-image operations that invoke [FluxEngine](https://github.com/davidgiven/fluxengine) require a separately installed,
 compatible FluxEngine CLI. Locate its executable in **Config → FluxEngine CLI**.
 It is not bundled because its availability and disk support vary by platform.
 Do not assume Windows/macOS disk support from a successful emulator install;

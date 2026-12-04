@@ -22,7 +22,7 @@ corrected. OS driver/physical-port acceptance remains distinct from parser tests
   MIDI device modules and synthetic-firmware worker idle timeout/reset tests.
 - Original-ROM processor and MIDI-output/Tools integrations pass. These include
   saved Reverb OFF recovery, multiple instances, MIDI/demo playback and output
-  parity. Physical CoreMIDI server and optional FluxEngine checks explicitly skip
+  parity. Physical CoreMIDI server and optional [FluxEngine](https://github.com/davidgiven/fluxengine) checks explicitly skip
   when unavailable; they are not reported as passes.
 - Universal arm64/x86_64 macOS Standalone/AU/VST3 build succeeds with minimum
   macOS 11.0. Intel execution and older-OS acceptance remain open.

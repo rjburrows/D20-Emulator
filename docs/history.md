@@ -109,7 +109,7 @@ optional direct SysEx MIDI ports, and .syx capture/import. One-way and handshake
 bulk transfers run through the original firmware; see [SysEx operation and
 validation limits](../docs/sysex-midi.md). DAW/hardware port acceptance remains.
 Version 0.1.19 adds Create/Insert/Eject/Refresh/Save Floppy As, configurable
-FluxEngine CLI, native firmware floppy operations, accessible native files and
+[FluxEngine](https://github.com/davidgiven/fluxengine) CLI, native firmware floppy operations, accessible native files and
 project-embedded floppy snapshots. See [virtual floppy operation](../docs/virtual-floppy-plan.md).
 Concurrent first-use ROM-table initialization is synchronized; transport queue
 exhaustion recovers without resetting sound RAM. Eight simultaneous duplicated

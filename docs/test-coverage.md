@@ -49,7 +49,7 @@ instructions, hardware fidelity, Windows branches or in-DAW acceptance.
 
 The public run passes 23 suites; its 24th test explicitly skips without owned
 ROM arguments. The combined run then executes the actual processor and firmware
-MIDI/Tools tests with verified private ROMs and FluxEngine. The unavailable
+MIDI/Tools tests with verified private ROMs and [FluxEngine](https://github.com/davidgiven/fluxengine). The unavailable
 CoreMIDI server is explicitly skipped; physical ports and DAW routing are not
 counted as accepted. Concurrency scheduling can slightly vary some branch hits.
 

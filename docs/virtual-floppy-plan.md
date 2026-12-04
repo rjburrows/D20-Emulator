@@ -1,6 +1,6 @@
 # Virtual floppy operation — 0.1.19 / 0.1.20
 
-Management now lives in the **Floppy** dialog; FluxEngine location is in **Config**.
+Management now lives in the **Floppy** dialog; [FluxEngine](https://github.com/davidgiven/fluxengine) location is in **Config**.
 All new host controls use **floppy**. The original firmware LCD retains Roland's
 original wording, including “Disk” and “Insert Disk.”
 
