@@ -7,7 +7,9 @@ repository uses that code under GPL version 3. See [COPYING](COPYING).
 
 The local changes to `z180.h` use `void*` callback user data in place of
 integer handles so every emulated machine can supply its own bus context.
-The C implementation and opcode generator inputs retain upstream bytes.
+The CPU implementation and opcode specifications retain upstream bytes. The
+opcode generator uses the C++ standard library for POSIX extended expressions
+on MSVC, where the POSIX C header is unavailable.
 The Makefile generates the opcode tables under the build directory.
 
 The upstream generator declares SLP but its body is a no-op. The reset

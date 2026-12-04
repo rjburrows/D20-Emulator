@@ -12,7 +12,11 @@
  *
  */
 #include "stdio.h"
+#ifdef D20_PORTABLE_OPCODE_REGEX
+#include "portable_regex.h"
+#else
 #include "regex.h"
+#endif
 #include "stdlib.h"
 #include "string.h"
 #include "ctype.h"
@@ -296,7 +300,8 @@ void generateCodeTable (FILE* opcodes, FILE* code)
 				for (i = 1; i < MAX_MATCH; i++)
 				{
 					parm[1] = i + '0';
-					strncpy(subst, &line[matches[i].rm_so], matches[i].rm_eo - matches[i].rm_so);
+					if (matches[i].rm_so >= 0)
+						strncpy(subst, &line[matches[i].rm_so], matches[i].rm_eo - matches[i].rm_so);
 					subst[matches[i].rm_eo - matches[i].rm_so] = 0;
 					
 					substStr(tmp, parm, subst);
@@ -687,6 +692,8 @@ void generateParser(void)
 int main (void)
 {
 	generateCode();
+	for (int i = 0; i < nItems; ++i)
+		regfree(&items[i].re);
 	generateParser();
 	return 0;
 }

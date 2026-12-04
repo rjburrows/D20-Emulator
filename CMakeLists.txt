@@ -23,6 +23,10 @@ find_package(Threads REQUIRED)
 
 # Keep generated upstream Z180 tables in the binary tree, as in the Make build.
 add_executable(d20_opcode_generator third_party/libz180/codegen/mktables.c)
+if(MSVC)
+    target_sources(d20_opcode_generator PRIVATE third_party/libz180/codegen/portable_regex.cpp)
+    target_compile_definitions(d20_opcode_generator PRIVATE D20_PORTABLE_OPCODE_REGEX)
+endif()
 set(D20_GENERATED "${CMAKE_CURRENT_BINARY_DIR}/z180")
 file(MAKE_DIRECTORY "${D20_GENERATED}/codegen")
 configure_file(third_party/libz180/codegen/opcodes.lst "${D20_GENERATED}/codegen/opcodes.lst" COPYONLY)
