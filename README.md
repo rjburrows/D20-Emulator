@@ -20,6 +20,8 @@ A/B 1.12, C 1.11, preset and PCM dumps. The optional BOSS program ROM enables
 reverb. The emulator identifies ROMs by size and SHA-256. See the original
 filenames, hashes, and setup in [installation](docs/installation.md#required-roms).
 
+![D-20 Emulator standalone app with the front panel, LCD and keyboard visible](docs/images/d20-standalone.png)
+
 ## First sound
 
 Use the installer or manual ZIP for your OS and CPU. Install the standalone
