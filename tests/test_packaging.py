@@ -5,6 +5,7 @@ from pathlib import Path
 import plistlib
 import stat
 import struct
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -86,6 +87,15 @@ class PackagingTests(unittest.TestCase):
         path.write_bytes(data)
         with self.assertRaises(ValueError):
             pkg.pe_arch(path)
+
+    def test_windows_version_uses_stdout_and_preserves_nonzero_revision(self):
+        for raw, expected in (("0.1.52.0", "0.1.52"), ("0.1.52.7", "0.1.52.7")):
+            with self.subTest(raw=raw):
+                result = subprocess.CompletedProcess([], 0, raw, "#< CLIXML")
+                with patch.object(pkg.subprocess, "run", return_value=result) as powershell:
+                    self.assertEqual(pkg.windows_version(self.root / "D-20 Emulator.exe"), expected)
+                    self.assertTrue(powershell.call_args.kwargs["capture_output"])
+                    self.assertTrue(powershell.call_args.kwargs["check"])
 
     def test_windows_stale_version_stops_packaging(self):
         with patch.object(pkg, "pe_arch", return_value="x64"), patch.object(pkg, "windows_version", return_value="0.0.1"):

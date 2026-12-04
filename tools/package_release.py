@@ -128,9 +128,21 @@ def windows_version(path):
     # EncodedCommand avoids shell/path quoting ambiguities. Single quotes within
     # a PowerShell literal are doubled, so a path cannot become executable code.
     literal = str(path).replace("'", "''")
-    command = f"$ErrorActionPreference='Stop'; (Get-Item -LiteralPath '{literal}').VersionInfo.ProductVersion"
+    command = (
+        "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; "
+        f"$version = [System.Diagnostics.FileVersionInfo]::GetVersionInfo('{literal}'); "
+        "if (-not $version.ProductVersion) { throw 'Missing product version resource' }; "
+        "[Console]::Write(('{0}.{1}.{2}.{3}' -f $version.ProductMajorPart, "
+        "$version.ProductMinorPart, $version.ProductBuildPart, $version.ProductPrivatePart))"
+    )
     encoded = base64.b64encode(command.encode("utf-16-le")).decode("ascii")
-    return run("powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded)
+    # EncodedCommand can emit CLIXML diagnostics on stderr even on success.
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        capture_output=True, text=True, check=True,
+    )
+    version = result.stdout.strip()
+    return version.removesuffix(".0") if version.count(".") == 3 else version
 
 
 def check_macos_dependencies(binary):
@@ -174,8 +186,9 @@ def stage_binaries(artifacts, stage, system, version):
     vst = artifacts / "VST3" / (PRODUCT + ".vst3")
     for binary in (exe, vst / "Contents/x86_64-win" / (PRODUCT + ".vst3")):
         pe_arch(binary)
-        if windows_version(binary) != version:
-            raise ValueError(f"Stale product version in {binary}")
+        actual_version = windows_version(binary)
+        if actual_version != version:
+            raise ValueError(f"Stale product version in {binary}: expected {version}, got {actual_version!r}")
     copy_file(exe, stage / "Standalone" / exe.name)
     shutil.copytree(vst, stage / "VST3" / vst.name, symlinks=True)
     return "x64", "10.0.14393"
