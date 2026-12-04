@@ -1,0 +1,56 @@
+#pragma once
+#include "PluginProcessor.h"
+#include "FrontPanel.h"
+#include "SettingsOverlay.h"
+#include "ToolsOverlay.h"
+class D20Editor final : public juce::AudioProcessorEditor, private juce::Timer {
+public:
+    explicit D20Editor(D20Processor&);
+    ~D20Editor() override;
+    void paint(juce::Graphics&) override;
+    void resized() override;
+private:
+    void timerCallback() override;
+    void showSettings(unsigned);
+    void closeSettings();
+    void updateEditorSize();
+    bool beginPicker(const juce::String&,const juce::File&,const juce::String&,bool native=true);
+    void launchPicker(int,std::function<void(const juce::File&)>);
+    void finishPicker();
+    void choose(bool preset);
+    void load();
+    void sysexFile(bool save);
+    void floppyFile(unsigned operation);
+    void showTools(unsigned operation);
+    void toolsFile(unsigned operation);
+    D20Processor& d20Processor;
+    juce::ComboBox zoom;
+    juce::Label zoomLabel;
+    juce::ToggleButton showKeyboard{"Show keyboard and bender"};
+    juce::TextButton firmware{"Firmware ROM folder"}, presets{"Presets/Reverb ROM folder"}, boot{"Cold boot"}, warm{"Warm boot"};
+    juce::TextButton importSysex{"Load .syx"},clearCapture{"Clear capture"},exportSysex{"Save .syx"};
+    juce::TextButton resetSysexInput{"Reset input"};
+    juce::ToggleButton safeSysexPacing{"Safe incoming SysEx pacing (120 ms)"};
+    juce::Label sysexInputStatus;
+    juce::ComboBox sysexIn,sysexOut;
+    juce::Array<juce::MidiDeviceInfo> midiInputs,midiOutputs;
+    juce::TextButton locateFlux{"Specify FluxEngine Location..."},createFloppy{"Create Floppy..."},insertFloppy{"Insert Floppy..."},ejectFloppy{"Eject Floppy"},refreshFloppy{"Refresh Floppy"},saveFloppy{"Save Floppy As..."};
+    juce::TextButton configMenu{"Config"},sysexMenu{"SysEx"},floppyMenu{"Floppy"},toolsMenu{"Tools"};
+    juce::TextButton getFloppyFiles{"Export native files..."},putFloppyFile{"Import native file..."},showFloppyFiles{"Show native-file folder"};
+    std::array<juce::Label,7> sectionLabels;
+    juce::Label configPaths,fluxStatus,diagnostics,sysexHelp,captureStatus,floppyDetails,floppyHelp;
+    std::unique_ptr<SettingsOverlay> settings;
+    std::unique_ptr<ToolsOverlay> toolsDialog;
+    juce::File toolsFactory;
+    juce::Label floppyStatus;
+    FrontPanel panel;
+    juce::Label status, versionLabel;
+    juce::TextButton cancelRom{"Cancel ROM load"},copyDiagnostics{"Copy diagnostics"};
+    juce::File firmwareFolder, presetFolder;
+    juce::String loadError;
+    std::unique_ptr<juce::FileChooser> chooser;
+    d20::HostSession::View current;
+    std::uint64_t observedCompletion = 0,pickerSerial=0;
+    bool userChangePending = false,pickerActive=false,romSelectionDirty=false;
+    inline static std::atomic<bool> anyPickerActive{false};
+};

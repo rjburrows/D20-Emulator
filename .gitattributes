@@ -1,0 +1,2 @@
+# Keep the original CRLF opcode specification bytes across checkouts.
+/third_party/libz180/codegen/opcodes.lst -text

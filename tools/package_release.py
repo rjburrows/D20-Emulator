@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+"""Package native Release builds. Requires Python only on the build machine."""
+import argparse
+import base64
+import hashlib
+import json
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
+import zipfile
+
+REPO = Path(__file__).resolve().parents[1]
+PRODUCT = "D-20 Emulator"
+FORBIDDEN = {".bin", ".rom", ".syx", ".mid", ".midi", ".img", ".ima", ".hfe",
+             ".scp", ".dsk", ".111", ".222", ".333", ".444", ".logicx",
+             ".zip", ".7z", ".tar", ".gz", ".d20session"}
+
+
+def run(*args, **kwargs):
+    try:
+        return subprocess.check_output([str(x) for x in args], text=True, stderr=subprocess.STDOUT, **kwargs).strip()
+    except subprocess.CalledProcessError as error:
+        if error.output:
+            print(error.output, file=sys.stderr)
+        raise
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def check_file(path, relative, rom_hashes):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"Not a regular release file: {relative}")
+    parts = [p.lower() for p in Path(relative).parts]
+    if (path.suffix.lower() in FORBIDDEN or any(p in {".git", "roms", "media", "local"} for p in parts)
+            or path.name.lower().startswith("r151")
+            or path.name.lower() in {"rom-locations.xml", "fluxengine-cli.txt", ".ds_store"}):
+        raise ValueError(f"ROM, user data or archive is forbidden: {relative}")
+    sha = digest(path)
+    if sha in rom_hashes:
+        raise ValueError(f"Known ROM content is forbidden (even renamed): {relative}")
+    return sha
+
+
+def audit_tree(root, rom_hashes):
+    hashes = {}
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink():
+            raise ValueError(f"Symlink in release: {path}")
+        if path.is_file():
+            relative = path.relative_to(root).as_posix()
+            hashes[relative] = check_file(path, relative, rom_hashes)
+    return hashes
+
+
+def copy_file(src, dest):
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dest)
+
+
+def copy_sources(dest, rom_hashes):
+    # Include the working source that produced the release, including new files,
+    # but never ignored/private files or the build/output directories.
+    names = subprocess.check_output(
+        ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], cwd=REPO)
+    for name in sorted(set(names.decode("utf-8").split("\0")) - {""}):
+        path = REPO / name
+        if path.suffix.lower() in {".pkg", ".dmg", ".exe", ".dll", ".so", ".dylib", ".o", ".a", ".lib", ".pdb"}:
+            raise ValueError(f"Build output in source snapshot: {name}; use an ignored build/output directory")
+        check_file(path, name, rom_hashes)
+        copy_file(path, dest / name)
+
+
+def copy_notices(juce, dest):
+    for src, name in [
+        (REPO / "LICENSE", "D20-LICENSE.txt"),
+        (REPO / "third_party/di111/NOTICE.md", "MCS96-NOTICE.md"),
+        (REPO / "third_party/di111/MAME-BSD-3-Clause.txt", "MAME-BSD-3-Clause.txt"),
+        (REPO / "third_party/libz180/NOTICE.md", "Z180-NOTICE.md"),
+        (REPO / "third_party/libz180/COPYING", "Z180-COPYING.txt"),
+        (REPO / "third_party/d20-tools-NOTICE.md", "Tools-NOTICE.md"),
+        (juce / "LICENSE.md", "JUCE-LICENSE.md"),
+        (REPO / "patches/juce-8.0.15/NOTICE.md", "JUCE-D20-MIDI-NOTICE.md"),
+    ]:
+        copy_file(src, dest / name)
+    for name in ("AUTHORS.txt", "COPYING.LESSER.txt", "COPYING.txt", "NOTICE.md"):
+        copy_file(REPO / "third_party/di111-munt" / name, dest / "Munt" / name)
+    # Preserve JUCE dependency notices as well as the top-level license.
+    for src in sorted((juce / "modules").rglob("*")):
+        if src.is_file() and (re.search(r"licen[cs]e|copying|copyright|notice|authors", src.name, re.I)
+                              or src.as_posix().endswith("jpglib/README")):
+            copy_file(src, dest / "JUCE" / src.relative_to(juce))
+
+
+def pe_arch(path):
+    with path.open("rb") as f:
+        if f.read(2) != b"MZ":
+            raise ValueError(f"Not a Windows executable: {path}")
+        f.seek(0x3c)
+        pointer = f.read(4)
+        if len(pointer) != 4:
+            raise ValueError(f"Truncated Windows executable: {path}")
+        offset = struct.unpack("<I", pointer)[0]
+        f.seek(offset)
+        if f.read(4) != b"PE\0\0":
+            raise ValueError(f"Invalid PE header: {path}")
+        header = f.read(2)
+        if len(header) != 2:
+            raise ValueError(f"Truncated PE header: {path}")
+        machine = struct.unpack("<H", header)[0]
+    if machine != 0x8664:
+        raise ValueError("Windows installer currently supports native x64 builds only")
+    return "x64"
+
+
+def windows_version(path):
+    # EncodedCommand avoids shell/path quoting ambiguities. Single quotes within
+    # a PowerShell literal are doubled, so a path cannot become executable code.
+    literal = str(path).replace("'", "''")
+    command = f"$ErrorActionPreference='Stop'; (Get-Item -LiteralPath '{literal}').VersionInfo.ProductVersion"
+    encoded = base64.b64encode(command.encode("utf-16-le")).decode("ascii")
+    return run("powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded)
+
+
+def check_macos_dependencies(binary):
+    for line in run("otool", "-L", binary).splitlines():
+        # Universal binaries have a separate non-indented header per slice.
+        if not line[:1].isspace():
+            continue
+        dep = line.strip().split(" (", 1)[0]
+        if not dep.startswith(("/usr/lib/", "/System/Library/")):
+            raise ValueError(f"Unbundled/non-system dependency in {binary}: {dep}")
+
+
+def stage_binaries(artifacts, stage, system, version):
+    if system == "Darwin":
+        bundles = [("Standalone", ".app", "Standalone"), ("AU", ".component", "AU"),
+                   ("VST3", ".vst3", "VST3")]
+        architectures, minimums = set(), []
+        for folder, suffix, output in bundles:
+            src = artifacts / folder / (PRODUCT + suffix)
+            info = plistlib.loads((src / "Contents/Info.plist").read_bytes())
+            if info.get("CFBundleShortVersionString") != version:
+                raise ValueError(f"Stale version in {src}")
+            binary = src / "Contents/MacOS" / info["CFBundleExecutable"]
+            archs = frozenset(run("lipo", "-archs", binary).split())
+            architectures.add(archs)
+            load = run("otool", "-l", binary)
+            minimums.extend(re.findall(r"\bminos\s+(\d+\.\d+(?:\.\d+)?)", load))
+            minimums.extend(re.findall(r"cmd LC_VERSION_MIN_MACOSX\s+cmdsize \d+\s+version (\S+)", load))
+            check_macos_dependencies(binary)
+            run("codesign", "--verify", "--deep", "--strict", src)
+            shutil.copytree(src, stage / output / src.name, symlinks=True)
+        if len(architectures) != 1 or not minimums:
+            raise ValueError("Mismatched architectures or missing macOS deployment target")
+        archs = next(iter(architectures))
+        labels = {frozenset({"arm64"}): "arm64", frozenset({"x86_64"}): "x64",
+                  frozenset({"arm64", "x86_64"}): "universal"}
+        if archs not in labels:
+            raise ValueError(f"Unsupported macOS architectures: {archs}")
+        return labels[archs], max(minimums, key=lambda x: tuple(map(int, x.split("."))))
+    exe = artifacts / "Standalone" / (PRODUCT + ".exe")
+    vst = artifacts / "VST3" / (PRODUCT + ".vst3")
+    for binary in (exe, vst / "Contents/x86_64-win" / (PRODUCT + ".vst3")):
+        pe_arch(binary)
+        if windows_version(binary) != version:
+            raise ValueError(f"Stale product version in {binary}")
+    copy_file(exe, stage / "Standalone" / exe.name)
+    shutil.copytree(vst, stage / "VST3" / vst.name, symlinks=True)
+    return "x64", "10.0.14393"
+
+
+def make_zip(stage, output):
+    # Use ZipInfo.from_file so executable permission bits survive on macOS.
+    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as z:
+        for path in sorted(stage.rglob("*")):
+            if path.is_file():
+                z.write(path, stage.name + "/" + path.relative_to(stage).as_posix())
+
+
+def mac_installer(stage, output, version, arch, minimum, work, identity):
+    distribution = ET.Element("installer-gui-script", minSpecVersion="2")
+    ET.SubElement(distribution, "title").text = PRODUCT
+    ET.SubElement(distribution, "options", {"customize": "always", "require-scripts": "false",
+                  "hostArchitectures": {"arm64": "arm64", "x64": "x86_64", "universal": "arm64,x86_64"}[arch]})
+    ET.SubElement(distribution, "domains", enable_anywhere="false", enable_currentUserHome="false", enable_localSystem="true")
+    allowed = ET.SubElement(ET.SubElement(distribution, "volume-check", script="true"), "allowed-os-versions")
+    ET.SubElement(allowed, "os-version", min=minimum)
+    outline = ET.SubElement(distribution, "choices-outline")
+    destinations = {"Standalone": "Applications", "AU": "Library/Audio/Plug-Ins/Components",
+                    "VST3": "Library/Audio/Plug-Ins/VST3", "Documentation": "Library/Application Support/D20Emulator"}
+    for component, location in destinations.items():
+        root = work / (component + "-root")
+        shutil.copytree(stage / component, root / location)
+        identifier = "org.rolandmidi.d20emulator." + component.lower()
+        pkg = work / (component + ".pkg")
+        # --component-plist prevents relocation to an old copy of the bundle.
+        plist = work / (component + ".plist")
+        run("pkgbuild", "--analyze", "--root", root, plist)
+        entries = plistlib.loads(plist.read_bytes())
+        for entry in entries:
+            entry["BundleIsRelocatable"] = False
+            entry["BundleOverwriteAction"] = "upgrade"
+        plist.write_bytes(plistlib.dumps(entries))
+        run("pkgbuild", "--root", root, "--component-plist", plist, "--identifier", identifier,
+            "--version", version, "--install-location", "/", pkg)
+        ET.SubElement(outline, "line", choice=component)
+        choice = ET.SubElement(distribution, "choice", id=component, title=component,
+                               start_selected="true", enabled="false" if component == "Documentation" else "true")
+        ET.SubElement(choice, "pkg-ref", id=identifier)
+        ET.SubElement(distribution, "pkg-ref", id=identifier, version=version).text = pkg.name
+    xml = work / "Distribution.xml"
+    ET.ElementTree(distribution).write(xml, encoding="utf-8", xml_declaration=True)
+    args = ["productbuild", "--distribution", xml, "--package-path", work]
+    if identity:
+        args += ["--sign", identity]
+    run(*args, output)
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--build-dir", required=True, type=Path)
+    p.add_argument("--juce-source", required=True, type=Path)
+    p.add_argument("--config", default="Release", choices=["Release"])
+    p.add_argument("--output", type=Path, help="Default: BUILD/packages")
+    p.add_argument("--format", choices=["all", "zip"], default="all")
+    p.add_argument("--iscc", default="ISCC", help="Inno Setup 6.3+ compiler path (Windows)")
+    p.add_argument("--installer-identity", help="macOS Developer ID Installer identity (bundles must already be signed)")
+    args = p.parse_args(argv)
+    build, juce = args.build_dir.resolve(), args.juce_source.resolve()
+    meta = json.loads((build / f"d20-release-{args.config}.json").read_text())
+    version, system = meta["version"], meta["system"]
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version) or meta["config"] != "Release":
+        raise ValueError("Only versioned Release configurations can be packaged")
+    if meta.get("juce_sysex_policy") != "D20-4096-v1" or not re.fullmatch(r"[0-9a-f]{64}", meta.get("juce_patch_fingerprint", "")):
+        raise ValueError("Missing bounded JUCE MIDI integration; reconfigure and rebuild with the current recipe")
+    if (system, sys.platform) not in {( "Darwin", "darwin"), ("Windows", "win32")}:
+        raise ValueError("Package on the target operating system (macOS or Windows)")
+    true_values = {"1", "ON", "TRUE", "YES"}
+    if system == "Windows" and (meta["msvc"].upper() not in true_values or meta["static_msvc_runtime"].upper() not in true_values):
+        raise ValueError("Windows releases require MSVC with D20_STATIC_MSVC_RUNTIME=ON")
+    output = (args.output or build / "packages").resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    if output == REPO or output in REPO.parents:
+        raise ValueError("Output must be a dedicated release directory")
+    rom_hashes = set(re.findall(r'"([0-9a-f]{64})"', (REPO / "plugin/RomLoader.cpp").read_text()))
+    if len(rom_hashes) < 7:
+        raise ValueError("ROM exclusion hash list is incomplete")
+    with tempfile.TemporaryDirectory(prefix="d20-package-") as scratch:
+        work = Path(scratch)
+        stage = work / "payload"
+        artifacts = build / "plugin/D20Emulator_artefacts" / args.config
+        arch, minimum = stage_binaries(artifacts, stage, system, version)
+        label = f"D20Emulator-{version}-{'macOS' if system == 'Darwin' else 'Windows'}-{arch}"
+        stage = stage.rename(work / label)
+        docs = stage / "Documentation"
+        copy_file(REPO / "docs/installation.md", docs / "Installation.md")
+        copy_file(REPO / "docs/packaging.md", docs / "packaging.md")
+        copy_file(REPO / "packaging/README.txt", stage / "README.txt")
+        copy_notices(juce, docs / "Licenses")
+        copy_sources(docs / "Source", rom_hashes)
+        juce_version = (juce / "modules/juce_core/juce_core.h").read_text()
+        if not re.search(r"version:\s+8\.0\.15\b", juce_version):
+            raise ValueError("Release recipe is validated with JUCE 8.0.15; adapt explicitly for other versions")
+        report = dict(meta, architecture=arch, minimum_os=minimum,
+                      source_commit=run("git", "rev-parse", "HEAD", cwd=REPO),
+                      source_dirty=bool(run("git", "status", "--porcelain", cwd=REPO)),
+                      juce_version="8.0.15", rom_images_included=False,
+                      optional_dependency="FluxEngine CLI: only for floppy-image operations")
+        (docs / "Build-info.json").write_text(json.dumps(report, indent=2) + "\n")
+        hashes = audit_tree(stage, rom_hashes)
+        (stage / "SHA256SUMS.txt").write_text("".join(f"{h}  {n}\n" for n, h in hashes.items()))
+        targets = [output / (label + ".zip")]
+        if args.format == "all":
+            targets.append(output / (label + (".pkg" if system == "Darwin" else "-Setup.exe")))
+        if any(path.exists() for path in targets):
+            raise ValueError("Release already exists; use a fresh --output directory")
+        if args.format == "all":
+            if system == "Darwin":
+                mac_installer(stage, targets[1], version, arch, minimum, work, args.installer_identity)
+            else:
+                run(args.iscc, f"/DPayloadDir={stage}", f"/DReleaseVersion={version}",
+                    f"/DOutputDir={output}", f"/DOutputName={label}-Setup",
+                    REPO / "packaging/windows/D20Emulator.iss")
+        make_zip(stage, targets[0])
+        (output / (label + "-SHA256SUMS.txt")).write_text(
+            "".join(f"{digest(path)}  {path.name}\n" for path in targets))
+        print(json.dumps(report, indent=2))
+        print("\n".join(str(path) for path in targets))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+        sys.exit(f"Packaging failed: {error}")

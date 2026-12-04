@@ -1,0 +1,166 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+#include "RomLoader.h"
+#include "StateCodec.h"
+#include "la_renderer.h"
+#include <cstring>
+#include <stdexcept>
+#include <utility>
+
+namespace {
+juce::File standaloneSettingsFile() {
+    // Match JUCE's default StandaloneFilterApp settings location.
+    juce::PropertiesFile::Options options;
+    options.applicationName = JucePlugin_Name;
+    options.filenameSuffix = ".settings";
+    options.osxLibrarySubFolder = "Application Support";
+   #if JUCE_LINUX || JUCE_BSD
+    options.folderName = "~/.config";
+   #endif
+    return options.getDefaultFile();
+}
+}
+D20Processor::D20Processor() : AudioProcessor(BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true)),
+    session([](const d20::SessionState& state) {
+        if (!juce::File::isAbsolutePath(juce::String::fromUTF8(state.firmwareFolder.c_str()))
+            || !juce::File::isAbsolutePath(juce::String::fromUTF8(state.presetFolder.c_str())))
+            throw std::runtime_error("Select both ROM folders to restore this session");
+        return d20::loadFirmware(juce::File(juce::String::fromUTF8(state.firmwareFolder.c_str())),
+                                 juce::File(juce::String::fromUTF8(state.presetFolder.c_str())));
+    }, [](const d20::Firmware& f) -> std::unique_ptr<d20::SoundRenderer> {
+        return f.pcm ? std::make_unique<d20::LaRenderer>(f) : nullptr;
+    },10000,[]{return d20::loadRomLocations();},[](const d20::SessionState& state,bool replace){d20::saveRomLocations(state,replace);}) {
+    floppies=std::make_shared<FloppyManager>(session);
+    tools=std::make_shared<ToolsManager>(session);
+    std::weak_ptr<FloppyManager> weak=floppies;
+    session.setFloppyWriter([weak](const d20::FloppyState& media){if(auto manager=weak.lock())manager->persist(media);});
+    session.submit(d20::HostSession::Action::Defaults);
+}
+D20Processor::~D20Processor(){if(tools)tools->stop();sysexInput.reset();session.setSysexOutput({});session.setFloppyWriter({});if(floppies)floppies->stop();}
+bool D20Processor::setSysexMidiInput(const juce::String& identifier){
+    auto input=identifier.isEmpty()?nullptr:juce::MidiInput::openDevice(identifier,this);
+    if(identifier.isNotEmpty()&&!input)return false;
+    sysexInput=std::move(input);session.sysexSourceChanged();sysexInputId=identifier;if(sysexInput)sysexInput->start();return true;
+}
+bool D20Processor::setSysexMidiOutput(const juce::String& identifier){
+    auto output=identifier.isEmpty()?nullptr:juce::MidiOutput::openDevice(identifier);
+    if(identifier.isNotEmpty()&&!output)return false;
+    if(output){auto shared=std::shared_ptr<juce::MidiOutput>(std::move(output));session.setSysexOutput([shared](const d20::MidiMessage& message){shared->sendMessageNow(juce::MidiMessage(message.data.data(),int(message.size)));});}
+    else session.setSysexOutput({});
+    sysexOutputId=identifier;return true;
+}
+void D20Processor::resetIncomingSysex(){
+    // Message thread, sender stopped. Never destroy a native input in its callback.
+    if(sysexInput)sysexInput->resetPendingSysex();
+    session.resetSysexInput();
+}
+void D20Processor::handleSysexInputError(juce::MidiInput*,const juce::String& reason){session.sysexAssemblyError(reason.toStdString());}
+void D20Processor::handleIncomingMidiMessage(juce::MidiInput*,const juce::MidiMessage& message){
+    if(!message.isSysEx())return;
+    if(!session.receiveSysex(message.getRawData(),unsigned(message.getRawDataSize())))rejectedMidi.fetch_add(1,std::memory_order_relaxed);
+}
+void D20Processor::handlePartialSysexMessage(juce::MidiInput*,const juce::uint8*,int size,double){if(size>0)session.partialSysex(unsigned(size));}
+bool D20Processor::isBusesLayoutSupported(const BusesLayout& layout) const {
+    return layout.getMainOutputChannelSet() == juce::AudioChannelSet::stereo() && layout.getMainInputChannelSet().isDisabled();
+}
+void D20Processor::prepareToPlay(double hz, int maxBlock) {
+    prepared = false; incomingNotes.reset(); streamId = session.startStream();
+    try {
+        sampleClock.reset(hz);
+        if(hz>192000 || maxBlock>8192) throw std::runtime_error("Dry audio preview supports up to 192 kHz and 8192 frames");
+        outputRate=unsigned(hz);outputSample=0;outputLatency=unsigned(std::max(2048,2*maxBlock));
+        midiOutputReserve.ensureSize(32 * 1024);
+        setLatencySamples(int(outputLatency));prepared = true;
+    }
+    catch (const std::exception& error) { session.reportError(error.what()); }
+}
+void D20Processor::releaseResources() { prepared = false; incomingNotes.reset(); session.startStream(false); }
+void D20Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi) {
+    audio.clear();
+    if (prepared && audio.getNumSamples() > 0) {
+        block.count=0;block.byteCount=0;
+        block.generation = session.audioGeneration(); block.stream = streamId;
+        if (noteGeneration != block.generation) { incomingNotes.reset(); noteGeneration = block.generation; }
+        block.ticket=++audioTicket;
+        block.sampleRate=outputRate;block.samples=unsigned(audio.getNumSamples());block.sampleStart=outputSample;
+        block.start = sampleClock.position(); block.end = sampleClock.at(static_cast<std::uint32_t>(audio.getNumSamples()));
+        unsigned rejected=0;
+        for (const auto metadata : midi) {
+            const auto size = metadata.numBytes;
+            if (size < 1 || size > 4096 || metadata.data[0] < 0x80
+                || (size>3 && (metadata.data[0]!=0xf0 || metadata.data[size-1]!=0xf7 || block.byteCount+unsigned(size)>block.bytes.size()))
+                || metadata.samplePosition < 0 || metadata.samplePosition >= audio.getNumSamples()
+                || block.count == block.events.size()) { ++rejected; continue; }
+            incomingNotes.observe(metadata.data, size);
+            auto& event = block.events[block.count++];
+            event.tick = sampleClock.at(static_cast<std::uint32_t>(metadata.samplePosition));
+            event.size = static_cast<std::uint16_t>(size);
+            if(size>3){event.offset=std::uint16_t(block.byteCount);std::memcpy(block.bytes.data()+block.byteCount,metadata.data,std::size_t(size));block.byteCount+=unsigned(size);}
+            else for (int i = 0; i < size; ++i) event.data[static_cast<size_t>(i)] = metadata.data[i];
+        }
+        sampleClock.advance(static_cast<std::uint32_t>(audio.getNumSamples()));
+        if (block.generation & 1) {
+            const bool accepted=session.enqueueAudio(block);
+            // Waiting is permitted only for the host's explicit offline mode.
+            if(accepted && isNonRealtime() && !session.awaitOfflineAudio(block.ticket,block.generation))
+                session.reportError("Offline render stopped before audio was ready");
+        }
+        else rejected+=block.count;
+        if(rejected) rejectedMidi.fetch_add(rejected,std::memory_order_relaxed);
+        session.readAudio(audio.getWritePointer(0),audio.getWritePointer(1),unsigned(audio.getNumSamples()),outputSample,
+                          block.generation,streamId,outputLatency);
+        midi.clear();d20::MidiMessage message;
+        unsigned midiByteBudget=8192;
+        while(session.readMidi(message,block.generation,streamId,outputSample+unsigned(audio.getNumSamples()),outputLatency,midiByteBudget)) {
+            // Transfer the prepared storage once if the host supplied an empty allocation.
+            if(!midi.data.getRawDataPointer()) midi.swapWith(midiOutputReserve);
+            midi.addEvent(message.data.data(),int(message.size),int(message.sampleStart>outputSample?message.sampleStart-outputSample:0));
+        }
+        outputSample+=unsigned(audio.getNumSamples());
+    }
+    else midi.clear();
+}
+juce::AudioProcessorEditor* D20Processor::createEditor() {
+    if (wrapperType == wrapperType_Standalone) standaloneStartup = false;
+    return new D20Editor(*this);
+}
+bool D20Processor::loadFolders(const juce::File& firmware, const juce::File& presets) {
+    auto state = std::make_shared<d20::SessionState>(*session.savedState());
+    state->firmwareFolder = firmware.getFullPathName().toStdString();
+    state->presetFolder = presets.getFullPathName().toStdString();
+    return session.submit(d20::HostSession::Action::Relink, {}, state);
+}
+void D20Processor::getStateInformation(juce::MemoryBlock& data) {
+    const auto state = session.savedState();
+    if (wrapperType == wrapperType_Standalone) {
+        auto snapshot = *state;
+        snapshot.savedAtMs = juce::Time::currentTimeMillis();
+        data = d20::encodeState(snapshot);
+    } else {
+        data = d20::encodeState(*state);
+    }
+}
+void D20Processor::setStateInformation(const void* bytes, int size) {
+    restoreState(bytes, size, {});
+}
+void D20Processor::restoreState(const void* bytes, int size, const juce::String& fileName) {
+    // Old previews stored only this marker; there is no RAM to recover.
+    constexpr char legacy[] = "D20-SHELL-1";
+    if (bytes && size == sizeof(legacy) && std::memcmp(bytes, legacy, sizeof(legacy)) == 0) return;
+    try {
+        auto state = d20::decodeState(bytes, size);
+        state.loadedFileName = fileName.replaceCharacters("\r\n\t", "   ").toStdString();
+        if (wrapperType == wrapperType_Standalone && std::exchange(standaloneStartup, false)
+            && fileName.isEmpty() && state.savedAtMs == 0)
+            state.savedAtMs = standaloneSettingsFile().getLastModificationTime().toMilliseconds();
+        auto restored = std::make_shared<const d20::SessionState>(std::move(state));
+        if (!session.submit(d20::HostSession::Action::Restore, {}, std::move(restored)))
+            session.reportError("Could not queue restored session");
+    } catch (const std::exception& error) { session.reportError(error.what()); }
+}
+void d20::loadStandaloneStateFile(juce::AudioProcessor& processor, const juce::MemoryBlock& bytes,
+                                  const juce::File& file) {
+    // The private standalone wrapper only creates a D20Processor.
+    static_cast<D20Processor&>(processor).restoreState(bytes.getData(), int(bytes.getSize()), file.getFileName());
+}
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new D20Processor; }

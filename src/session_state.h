@@ -1,0 +1,24 @@
+#pragma once
+#include "machine.h"
+#include <optional>
+namespace d20 {
+// Power-cycle persistence, not an in-flight CPU/sequencer snapshot.
+struct FloppyLink {
+    // Runtime save baseline. Only the serialized floppy worker reads or changes it.
+    std::string expectedHash;
+};
+struct FloppyState {
+    std::shared_ptr<const std::vector<Byte>> image;
+    std::string path;
+    bool writeProtected=false,externalLinked=true;
+    std::shared_ptr<FloppyLink> link{};
+};
+struct SessionState {
+    std::string firmwareFolder, presetFolder;
+    std::shared_ptr<const BatteryRam> battery;
+    std::optional<FloppyState> floppy;
+    std::string loadedFileName; // Runtime only. Never serialized in host state.
+    std::int64_t savedAtMs = 0; // Wall-clock time of a serialized save, when available.
+    unsigned masterVolume=1023; // Physical output pot, independent of firmware RAM.
+};
+}

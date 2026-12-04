@@ -1,0 +1,355 @@
+#include "PluginEditor.h"
+#include "BoundedFile.h"
+
+namespace {
+juce::String previousStateDescription(const d20::HostSession::View& view) {
+    if (!view.previousStateFile.empty())
+        return "Previous state from " + juce::String::fromUTF8(view.previousStateFile.c_str());
+    if (*view.previousStateTime <= 0) return "Previous state";
+    return "Previous state from " + juce::Time(*view.previousStateTime).formatted("%d %b %Y %H:%M:%S");
+}
+
+juce::String panelStatus(const d20::HostSession::View& view, const juce::String& localError) {
+    if (localError.isNotEmpty()) return localError;
+    if (view.restoringState) return "Restoring saved session...";
+    if (!view.romLoadError.empty()) return juce::String(view.romLoadError);
+    if (view.sysexInput.stopped) return juce::String(view.sysexInput.error);
+    if (view.romLoading) return "Reading and verifying ROM files...";
+    if (view.busy) return "Running firmware...";
+    const juce::String state(view.status);
+    if (view.previousStateTime && view.audioStatus != d20::HostSession::AudioStatus::Unavailable) {
+        const juce::String renderer = view.reverbReady ? "LA32 + BOSS Reverb" : "Dry LA32";
+        return renderer + (view.audioStatus == d20::HostSession::AudioStatus::Running ? " Running" : " preview ready")
+            + "  |  Loaded " + previousStateDescription(view);
+    }
+    return state;
+}
+}
+
+D20Editor::D20Editor(D20Processor& p) : AudioProcessorEditor(p), d20Processor(p) {
+    versionLabel.setComponentID("panel.version");
+    versionLabel.setText(JucePlugin_VersionString,juce::dontSendNotification);
+    versionLabel.setColour(juce::Label::textColourId,juce::Colours::lightgrey);
+    versionLabel.setFont(juce::FontOptions(12.0f));
+    versionLabel.setJustificationType(juce::Justification::centredRight);
+    versionLabel.setBorderSize(juce::BorderSize<int>{});
+    versionLabel.setInterceptsMouseClicks(false,false);
+    addAndMakeVisible(versionLabel);
+    settings=std::make_unique<SettingsOverlay>([this]{closeSettings();});addChildComponent(*settings);
+    toolsDialog=std::make_unique<ToolsOverlay>([this]{if(!pickerActive){toolsDialog->close();updateEditorSize();grabKeyboardFocus();}});addChildComponent(*toolsDialog);
+    toolsDialog->file.onClick=[this]{toolsFile(0);};toolsDialog->midi.onClick=[this]{toolsFile(2);};toolsDialog->factory.onClick=[this]{toolsFile(3);};
+    toolsDialog->onOpen=[this]{const auto v=d20Processor.tools->view();if(!v.document&&!v.busy&&d20Processor.session.view().loaded)d20Processor.tools->live();};
+    toolsDialog->d110.onClick=[this]{toolsFile(4);};toolsDialog->live.onClick=[this]{d20Processor.tools->live();};toolsDialog->cancel.onClick=[this]{d20Processor.tools->cancel();};
+    toolsDialog->mounted.onClick=[this]{auto media=d20Processor.session.savedState()->floppy;const auto state=d20Processor.floppies->view();if(media&&state.ready)d20Processor.tools->mounted(juce::File(state.executable),*media);};
+    toolsDialog->files.onChange=[this]{if(toolsDialog->files.getSelectedId()>0)d20Processor.tools->selectMounted(toolsDialog->files.getText().toStdString());};
+    for(auto* button:{&firmware,&presets,&boot,&warm})settings->page(0).addAndMakeVisible(button);
+    for(auto* button:{&importSysex,&clearCapture,&exportSysex,&resetSysexInput})settings->page(1).addAndMakeVisible(button);
+    settings->page(1).addAndMakeVisible(safeSysexPacing);settings->page(1).addAndMakeVisible(sysexInputStatus);
+    safeSysexPacing.setComponentID("sysex.safePacing");resetSysexInput.setComponentID("sysex.resetInput");sysexInputStatus.setComponentID("sysex.inputStatus");
+    safeSysexPacing.setToggleState(p.session.view().sysexInput.safePacing,juce::dontSendNotification);
+    safeSysexPacing.onClick=[this]{d20Processor.session.setSafeSysexPacing(safeSysexPacing.getToggleState());};
+    safeSysexPacing.setTooltip("Selected MIDI port: keep a 120 ms processing gap after each D-20 DT1 packet. Faster playback is buffered in arrival order and may lag. Handshake replies keep their protocol timing. Turn off only for a sender that already provides safe gaps.");
+    resetSysexInput.setTooltip("Discard queued input packets/file imports and clear the input error. The current complete packet finishes. Stop the sender first, then replay the complete transfer.");
+    resetSysexInput.onClick=[this]{d20Processor.resetIncomingSysex();loadError={};};
+    sysexInputStatus.setColour(juce::Label::textColourId,juce::Colours::lightgrey);sysexInputStatus.setFont(juce::FontOptions(12.0f));sysexInputStatus.setMinimumHorizontalScale(1.0f);
+    for(auto* button:{&configMenu,&sysexMenu,&floppyMenu,&toolsMenu})addAndMakeVisible(button);
+    configMenu.setComponentID("menu.config");sysexMenu.setComponentID("menu.sysex");floppyMenu.setComponentID("menu.floppy");
+    toolsMenu.setComponentID("menu.tools");toolsMenu.onClick=[this]{juce::PopupMenu menu;menu.addItem(1,"Export Rhythm...");menu.addItem(2,"Export Song...");menu.addItem(3,"D-110 Export...");juce::Component::SafePointer<D20Editor> safe(this);menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&toolsMenu),[safe](int choice){if(safe&&choice)safe->showTools(unsigned(choice));});};
+    firmware.setComponentID("rom.firmware");presets.setComponentID("rom.presets");
+    configMenu.onClick=[this]{showSettings(0);};sysexMenu.onClick=[this]{showSettings(1);};floppyMenu.onClick=[this]{showSettings(2);};
+    settings->page(0).addAndMakeVisible(showKeyboard);
+    showKeyboard.setComponentID("view.keyboard");
+    showKeyboard.setToggleState(p.showKeyboard,juce::dontSendNotification);
+    showKeyboard.onClick=[this]{d20Processor.showKeyboard=showKeyboard.getToggleState();updateEditorSize();};
+    showKeyboard.setTooltip("Hide the keybed and bender; keep the panel and floppy drive. Applies to this instance while open.");
+    settings->page(0).addAndMakeVisible(zoom);settings->page(0).addAndMakeVisible(zoomLabel);
+    zoom.setEditableText(false);
+    zoom.setComponentID("view.zoom");zoomLabel.setText("Zoom",juce::dontSendNotification);
+    for(int percent=75;percent<=250;percent+=25)zoom.addItem(juce::String(percent)+"%",percent);
+    zoom.setSelectedId(int(p.editorZoom),juce::dontSendNotification);
+    zoom.onChange=[this]{d20Processor.editorZoom=unsigned(zoom.getSelectedId());updateEditorSize();};
+    zoom.setTooltip("Scale the complete interface. All levels remain available on any display.");
+    const char* headings[]={"ROM locations","FluxEngine CLI","Power and diagnostics","Direct MIDI ports","Files and capture","Mounted floppy","Native file access"};
+    for(unsigned i=0;i<7;++i){auto& label=sectionLabels[i];settings->page(i<3?0:i<5?1:2).addAndMakeVisible(label);label.setInterceptsMouseClicks(false,false);label.setText(headings[i],juce::dontSendNotification);label.setColour(juce::Label::textColourId,juce::Colour(0xff9ccfc2));}
+    for(auto* label:{&configPaths,&fluxStatus,&diagnostics})settings->page(0).addAndMakeVisible(label);
+    for(auto* label:{&sysexHelp,&captureStatus})settings->page(1).addAndMakeVisible(label);
+    for(auto* label:{&floppyDetails,&floppyHelp})settings->page(2).addAndMakeVisible(label);
+    for(auto* label:{&configPaths,&fluxStatus,&diagnostics,&sysexHelp,&captureStatus,&floppyDetails,&floppyHelp}){label->setColour(juce::Label::textColourId,juce::Colours::lightgrey);label->setFont(juce::FontOptions(13.0f));label->setJustificationType(juce::Justification::topLeft);label->setMinimumHorizontalScale(1.0f);}
+    diagnostics.setFont(juce::FontOptions(12.0f));
+    sysexHelp.setText("Use one SysEx route at a time. Safe pacing may delay faster playback. An input error stops queued packets until Reset input; replay the complete transfer.",juce::dontSendNotification);
+    floppyHelp.setText("The .img is the mounted floppy. Its .img.files folder contains native files. Refresh Floppy imports external edits; native Save writes the image, then updates the folder.",juce::dontSendNotification);
+    firmware.setTooltip("Validated ROM locations are remembered for new instances. Saved projects keep their own locations.");presets.setTooltip(firmware.getTooltip());
+    boot.setTooltip("Cold boot initializes factory sound RAM. Save your sounds before using it.");warm.setTooltip("Restart firmware while retaining sound RAM.");
+    importSysex.onClick=[this]{sysexFile(false);};exportSysex.onClick=[this]{sysexFile(true);};
+    clearCapture.onClick=[this]{d20Processor.session.clearSysexCapture();loadError={};};
+    settings->page(1).addAndMakeVisible(sysexIn);settings->page(1).addAndMakeVisible(sysexOut);
+    sysexIn.addItem("SysEx MIDI In: None",1);sysexOut.addItem("SysEx MIDI Out: None",1);
+    midiInputs=juce::MidiInput::getAvailableDevices();midiOutputs=juce::MidiOutput::getAvailableDevices();
+    for(int i=0;i<midiInputs.size();++i)sysexIn.addItem(midiInputs[i].name,i+2);
+    for(int i=0;i<midiOutputs.size();++i)sysexOut.addItem(midiOutputs[i].name,i+2);
+    sysexIn.setSelectedId(1,juce::dontSendNotification);sysexOut.setSelectedId(1,juce::dontSendNotification);
+    for(int i=0;i<midiInputs.size();++i)if(midiInputs[i].identifier==p.sysexInputId)sysexIn.setSelectedId(i+2,juce::dontSendNotification);
+    for(int i=0;i<midiOutputs.size();++i)if(midiOutputs[i].identifier==p.sysexOutputId)sysexOut.setSelectedId(i+2,juce::dontSendNotification);
+    sysexIn.setTooltip("Optional direct SysEx input. Ordinary notes continue through the host MIDI input.");
+    sysexOut.setTooltip("Optional direct SysEx output, independent of host routing. Ports stay selected until this instance closes.");
+    sysexIn.onChange=[this]{const int i=sysexIn.getSelectedId()-2;loadError=d20Processor.setSysexMidiInput(i>=0?midiInputs[i].identifier:juce::String{})?juce::String{}:"Could not open SysEx MIDI input";};
+    sysexOut.onChange=[this]{const int i=sysexOut.getSelectedId()-2;loadError=d20Processor.setSysexMidiOutput(i>=0?midiOutputs[i].identifier:juce::String{})?juce::String{}:"Could not open SysEx MIDI output";};
+    settings->page(0).addAndMakeVisible(locateFlux);
+    for(auto* button:{&createFloppy,&insertFloppy,&ejectFloppy,&refreshFloppy,&saveFloppy,&getFloppyFiles,&putFloppyFile,&showFloppyFiles})settings->page(2).addAndMakeVisible(button);
+    locateFlux.setComponentID("floppy.locate");createFloppy.setComponentID("floppy.create");insertFloppy.setComponentID("floppy.insert");ejectFloppy.setComponentID("floppy.eject");refreshFloppy.setComponentID("floppy.refresh");saveFloppy.setComponentID("floppy.saveAs");
+    locateFlux.onClick=[this]{floppyFile(0);};createFloppy.onClick=[this]{floppyFile(1);};insertFloppy.onClick=[this]{floppyFile(2);};saveFloppy.onClick=[this]{floppyFile(3);};
+    ejectFloppy.onClick=[this]{loadError=d20Processor.session.ejectFloppy()?juce::String{}:"Floppy is busy";userChangePending=true;};
+    refreshFloppy.onClick=[this]{const auto state=d20Processor.session.savedState();if(!state->floppy||state->floppy->path.empty())return;
+        juce::Component::SafePointer<D20Editor> safe(this);
+        juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::QuestionIcon,"Refresh Floppy","Reload the external floppy image and import changes from its .img.files folder? Use Save Floppy As first to preserve the mounted version.","Refresh Floppy","Cancel",settings.get(),juce::ModalCallbackFunction::create([safe](int result){if(safe&&result){auto saved=safe->d20Processor.session.savedState();if(saved->floppy)safe->d20Processor.floppies->refresh(juce::File(juce::String::fromUTF8(saved->floppy->path.c_str())),saved->floppy->writeProtected);}}));
+    };
+    getFloppyFiles.onClick=[this]{floppyFile(4);};putFloppyFile.onClick=[this]{floppyFile(5);};
+    showFloppyFiles.onClick=[this]{const auto media=d20Processor.session.savedState()->floppy;if(media&&!media->path.empty())juce::File(juce::String::fromUTF8(media->path.c_str())+".files").revealToUser();};
+    addAndMakeVisible(floppyStatus);floppyStatus.setColour(juce::Label::textColourId,juce::Colour(0xff87c5b5));
+    status.setComponentID("panel.status");
+    addAndMakeVisible(status);
+    settings->page(0).addAndMakeVisible(copyDiagnostics);copyDiagnostics.onClick=[this]{const auto input=d20Processor.session.view().sysexInput;juce::SystemClipboard::copyTextToClipboard(juce::String("D-20 Emulator ")+JucePlugin_VersionString+"\n"+juce::SystemStats::getOperatingSystemName()+"\n"+diagnostics.getText()+"\n"+status.getText()+"\n"+juce::String(current.romDefaultsMessage)+"\n"+configPaths.getText()+"\nSysEx input: received="+juce::String(input.received)+" UART="+juce::String(input.sent)+" rejected="+juce::String(input.rejected)+" queued="+juce::String(input.queuedFrames)+" bytes="+juce::String(input.queuedBytes)+" peak="+juce::String(input.highWaterBytes)+" checksum="+juce::String(input.checksumErrors)+" framing="+juce::String(input.framingErrors)+" overflow="+juce::String(input.overflowErrors)+" receiver="+juce::String(input.firmwareErrors)+" safePacing="+juce::String(int(input.safePacing))+"\n"+juce::String(input.error));};
+    settings->page(0).addAndMakeVisible(cancelRom);cancelRom.setComponentID("rom.cancel");cancelRom.onClick=[this]{d20Processor.session.cancelRomLoad();};
+    addAndMakeVisible(panel);
+    status.setColour(juce::Label::textColourId, juce::Colours::whitesmoke);
+    firmware.onClick = [this] { choose(false); };
+    presets.onClick = [this] { choose(true); };
+    const auto send = [this](d20::HostSession::Action action) {
+        panel.releaseHeldButtons();
+        const bool accepted = d20Processor.session.submit(action);
+        userChangePending = accepted;
+        loadError = accepted ? juce::String{} : juce::String("Command queue is full");
+    };
+    boot.onClick = [send] { send(d20::HostSession::Action::ColdReset); };
+    warm.onClick = [send] { send(d20::HostSession::Action::WarmReset); };
+    panel.onKeyboard=[this](unsigned note,bool down){return d20Processor.session.keyboardKey(note,down);};
+    panel.onHold=[this](unsigned row,unsigned column,bool down) {
+        const bool accepted=d20Processor.session.holdPanel(row,column,down);
+        userChangePending=userChangePending||accepted;
+        loadError=accepted?juce::String{}:juce::String("Panel hold could not be queued");
+        return accepted;
+    };
+    panel.onKey = [this](unsigned row,unsigned column,const d20::PanelBinding* release) {
+        const bool accepted=d20Processor.session.tapPanel(row,column,release);
+        userChangePending=userChangePending||accepted;
+        loadError=accepted?juce::String{}:juce::String("Panel command could not be queued");
+        return accepted;
+    };
+    panel.onVolume = [this](unsigned value) {
+        const bool accepted=d20Processor.session.setMasterVolume(value);
+        userChangePending=userChangePending||accepted;
+        loadError=accepted?juce::String{}:juce::String("Volume change could not be queued");
+    };
+    panel.onValue = [this](unsigned value) {
+        const bool accepted=d20Processor.session.setValueSlider(value);
+        userChangePending=userChangePending||accepted;
+        loadError=accepted?juce::String{}:juce::String("Value change could not be queued");
+    };
+    const auto saved = d20Processor.session.savedState();
+    if (!saved->firmwareFolder.empty()) firmwareFolder = juce::File(juce::String::fromUTF8(saved->firmwareFolder.c_str()));
+    if (!saved->presetFolder.empty()) presetFolder = juce::File(juce::String::fromUTF8(saved->presetFolder.c_str()));
+    updateEditorSize();
+    (void)d20Processor.consumeIncomingNotes(); // Discard old flashes; retain currently held notes.
+    startTimerHz(15);
+    timerCallback();
+}
+D20Editor::~D20Editor(){
+    stopTimer();panel.releaseHeldButtons();chooser.reset();if(toolsDialog)toolsDialog->close();toolsDialog.reset();if(settings)settings->close();settings.reset();
+    if(pickerActive)anyPickerActive.store(false,std::memory_order_release);
+}
+void D20Editor::showSettings(unsigned page){if(pickerActive)return;panel.releaseHeldButtons();settings->show(page);updateEditorSize();timerCallback();}
+void D20Editor::closeSettings(){if(pickerActive)return;settings->close();updateEditorSize();grabKeyboardFocus();}
+void D20Editor::updateEditorSize(){
+    panel.setKeyboardVisible(d20Processor.showKeyboard);
+    // Existing dialogs keep their full size and host-contained modality. Once
+    // closed, the editor shrinks to the panel-only view if requested.
+    const bool dialog=settings->isVisible()||toolsDialog->isVisible();
+    const float scale=float(d20Processor.editorZoom)/100.0f;
+    setSize(juce::roundToInt(1280*scale),juce::roundToInt(((d20Processor.showKeyboard||dialog)?590:450)*scale));
+    resized();
+    repaint();
+}
+bool D20Editor::beginPicker(const juce::String& title,const juce::File& initial,const juce::String& filter,bool native){
+    if(anyPickerActive.exchange(true,std::memory_order_acq_rel)){loadError="A file browser is already open; close it before opening another";return false;}
+    pickerActive=true;++pickerSerial;
+    try{chooser=std::make_unique<juce::FileChooser>(title,initial,filter,native,false,toolsDialog->isVisible()?static_cast<juce::Component*>(toolsDialog.get()):settings.get());return true;}
+    catch(const std::exception& error){loadError=juce::String("Could not open file browser: ")+error.what();}
+    catch(...){loadError="Could not open file browser";}
+    finishPicker();return false;
+}
+void D20Editor::finishPicker(){
+    // The chooser may still be executing its completion callback. Destroy it
+    // on the next message turn, never from inside that callback.
+    juce::Component::SafePointer<D20Editor> safe(this);const auto serial=pickerSerial;
+    juce::MessageManager::callAsync([safe,serial]{if(!safe||!safe->pickerActive||safe->pickerSerial!=serial)return;safe->chooser.reset();safe->pickerActive=false;anyPickerActive.store(false,std::memory_order_release);});
+}
+void D20Editor::launchPicker(int flags,std::function<void(const juce::File&)> selected){
+    juce::Component::SafePointer<D20Editor> safe(this);
+    try{chooser->launchAsync(flags,[safe,selected=std::move(selected)](const juce::FileChooser& result){
+        if(!safe)return;
+        try{const auto file=result.getResult();if(file!=juce::File{})selected(file);}
+        catch(const std::exception& error){safe->loadError=juce::String("File selection failed: ")+error.what();}
+        catch(...){safe->loadError="File selection failed; previous settings retained";}
+        if(safe)safe->finishPicker();
+    });}
+    catch(const std::exception& error){loadError=juce::String("Could not show file browser: ")+error.what();finishPicker();}
+    catch(...){loadError="Could not show file browser";finishPicker();}
+}
+void D20Editor::choose(bool preset) {
+    // Avoid native host-sheet interactions while the reported intermittent
+    // Logic hang remains unattributed. Start in local home, not a stale mount.
+    if(!beginPicker(preset?"Select Presets/Reverb ROM folder":"Select firmware ROM folder",juce::File::getSpecialLocation(juce::File::userHomeDirectory),"*",false))return;
+    launchPicker(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectDirectories,[this,preset](const juce::File& file){
+        // No isDirectory/exists/read on Logic's UI thread. Worker validates.
+        (preset?presetFolder:firmwareFolder)=file;romSelectionDirty=true;loadError={};load();
+    });
+}
+void D20Editor::load() {
+    if (firmwareFolder == juce::File{} || presetFolder == juce::File{}) {loadError="Select both firmware ROM and Presets/Reverb ROM folders";return;}
+    panel.releaseHeldButtons();
+    userChangePending = d20Processor.loadFolders(firmwareFolder, presetFolder);
+    loadError = userChangePending ? juce::String{} : juce::String("Command queue is full");
+}
+void D20Editor::sysexFile(bool save) {
+    if(!beginPicker(save?"Save captured firmware SysEx":"Load SysEx into D-20",juce::File{},"*.syx"))return;
+    juce::Component::SafePointer<D20Editor> safe(this);
+    launchPicker(save?(juce::FileBrowserComponent::saveMode|juce::FileBrowserComponent::canSelectFiles|juce::FileBrowserComponent::warnAboutOverwriting)
+        :(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles),[safe,save](const juce::File& file){
+        if(!safe)return;
+        if(save){const auto bytes=safe->d20Processor.session.capturedSysex();safe->loadError=bytes.empty()?"No SysEx captured yet":file.withFileExtension("syx").replaceWithData(bytes.data(),bytes.size())?"SysEx capture saved":"Could not save SysEx";}
+        else {const auto data=d20::readBoundedFile(file,1048576);
+            if(data.isEmpty()){safe->loadError="Could not load empty SysEx file";return;}
+            auto bytes=std::make_shared<std::vector<d20::Byte>>(static_cast<const d20::Byte*>(data.getData()),static_cast<const d20::Byte*>(data.getData())+data.getSize());
+            const bool accepted=safe->d20Processor.session.importSysex(bytes);
+            safe->loadError=accepted?"SysEx queued at MIDI speed; firmware controls reception":"SysEx needs complete frames, a loaded D-20 and available queue space";
+            safe->userChangePending=accepted;
+        }
+    });
+}
+void D20Editor::floppyFile(unsigned operation){
+    const char* titles[]={"Specify FluxEngine CLI executable or installation folder","Create Floppy","Insert Floppy","Save Floppy As","Get native floppy files into folder","Put native file onto floppy"};
+    const auto flux=operation==0 ? d20Processor.floppies->view() : FloppyManager::View{};
+    const auto hint=flux.executable.isNotEmpty()?flux.executable:flux.candidate;
+    if(!beginPicker(titles[operation],hint.isNotEmpty()?juce::File(hint):juce::File{},operation==0?"*":operation==5?"*.111;*.222;*.333;*.444":"*.img"))return;
+    const int flags=operation==1||operation==3?juce::FileBrowserComponent::saveMode|juce::FileBrowserComponent::canSelectFiles:juce::FileBrowserComponent::openMode|(operation==4?juce::FileBrowserComponent::canSelectDirectories:operation==0?juce::FileBrowserComponent::canSelectFiles|juce::FileBrowserComponent::canSelectDirectories:juce::FileBrowserComponent::canSelectFiles);
+    juce::Component::SafePointer<D20Editor> safe(this);launchPicker(flags,[safe,operation](const juce::File& file){if(!safe)return;auto& manager=*safe->d20Processor.floppies;bool accepted=false;
+        switch(operation){case 0:accepted=manager.locate(file);break;case 1:accepted=manager.create(file.withFileExtension("img"));break;case 2:accepted=manager.insert(file);break;case 3:accepted=manager.saveAs(file.withFileExtension("img"));break;case 4:accepted=manager.exportFiles(file);break;case 5:accepted=manager.putFile(file);break;}
+        safe->loadError=accepted?juce::String{}:"Floppy command could not be queued";safe->userChangePending=accepted;
+    });
+}
+void D20Editor::timerCallback() {
+    current = d20Processor.session.view();
+    const auto floppy=d20Processor.floppies->view();const auto savedState=d20Processor.session.savedState();const auto media=savedState->floppy;
+    if(toolsDialog->isVisible()) {
+        toolsDialog->setSystemTempo(current.loaded?current.machine.tempoBpm:0);
+        toolsDialog->update(d20Processor.tools->view(),current.loaded&&!current.busy,
+                            media.has_value()&&floppy.ready&&!floppy.busy&&!current.machine.floppyBusy);
+    }
+    if(!romSelectionDirty&&!current.busy){firmwareFolder=savedState->firmwareFolder.empty()?juce::File{}:juce::File(juce::String::fromUTF8(savedState->firmwareFolder.c_str()));presetFolder=savedState->presetFolder.empty()?juce::File{}:juce::File(juce::String::fromUTF8(savedState->presetFolder.c_str()));}
+    const bool idle=!floppy.busy&&!current.machine.floppyBusy;
+    juce::String mediaText=media?"Floppy: "+juce::File(juce::String::fromUTF8(media->path.c_str())).getFileName()+(media->writeProtected?" [write-protected]":"")+(!media->externalLinked?" [project snapshot]":""):"No floppy inserted";
+    floppyStatus.setText(mediaText+" | "+(current.machine.floppyBusy?"Floppy active":current.floppyMessage.find("busy")!=std::string::npos?juce::String(current.floppyMessage):floppy.status),juce::dontSendNotification);
+
+    if (current.completed != observedCompletion && !current.busy) {
+        observedCompletion = current.completed;
+        const auto saved = d20Processor.session.savedState();
+        if(!romSelectionDirty||current.romLoadError.empty()){
+        if(!current.romLoading)romSelectionDirty=false;
+        firmwareFolder = saved->firmwareFolder.empty() ? juce::File{} : juce::File(juce::String::fromUTF8(saved->firmwareFolder.c_str()));
+        presetFolder = saved->presetFolder.empty() ? juce::File{} : juce::File(juce::String::fromUTF8(saved->presetFolder.c_str()));
+        }
+        if (userChangePending) {
+            d20Processor.updateHostDisplay(juce::AudioProcessor::ChangeDetails{}.withNonParameterStateChanged(true));
+            userChangePending = false;
+        }
+    }
+    panel.setIncomingNotes(d20Processor.consumeIncomingNotes());
+    panel.update(current.machine, current.loaded && !current.busy && current.machine.fault.empty(), current.masterVolume,floppy.floppyActive,floppy.activitySerial);
+    status.setText(panelStatus(current, loadError), juce::dontSendNotification);
+    status.setTooltip(status.getText());
+    if(!settings->isVisible())return;
+    switch(settings->selectedPage()){
+    case 0:
+        locateFlux.setEnabled(!floppy.busy);
+        for (auto* button : {&boot, &warm}) button->setEnabled(current.loaded && !current.busy);
+        firmware.setEnabled(!current.busy&&!anyPickerActive.load()); presets.setEnabled(!current.busy&&!anyPickerActive.load());
+        cancelRom.setEnabled(current.romLoading);
+        configPaths.setText("Firmware ROM folder: "+firmwareFolder.getFullPathName()+"\nPresets/Reverb ROM folder: "+presetFolder.getFullPathName(),juce::dontSendNotification);
+        configPaths.setTooltip(configPaths.getText());fluxStatus.setText(floppy.executable.isNotEmpty()?floppy.executable:floppy.candidate.isNotEmpty()?juce::String("Found: ")+floppy.candidate:floppy.status,juce::dontSendNotification);fluxStatus.setTooltip(floppy.status+"\n"+fluxStatus.getText());
+        diagnostics.setText(juce::String("Build ")+JucePlugin_VersionString+"   MIDI: "+juce::String(current.machine.midiRxReads)+"   Lost blocks: "+juce::String(current.droppedBlocks)+"   Underrun frames: "+juce::String(current.underrunFrames)+"\nRejected MIDI: "+juce::String(d20Processor.rejectedMidiCount())+"   Wire rejects: "+juce::String(current.droppedMidi)+"   MIDI output errors: "+juce::String(current.midiOutputErrors),juce::dontSendNotification);
+        if (current.restoringState || current.romLoading)
+            settings->setMessage(status.getText() + " Cancel stops waiting for ROM files.");
+        else
+            settings->setMessage(current.romDefaultsMessage.empty() || !current.romLoadError.empty()
+                ? status.getText() : juce::String(current.romDefaultsMessage));
+        break;
+    case 1: {
+        importSysex.setEnabled(current.loaded&&!current.busy);clearCapture.setEnabled(current.loaded);exportSysex.setEnabled(current.capturedSysexBytes>0);
+        captureStatus.setText("Captured: "+juce::String(current.capturedSysexBytes)+" bytes    Queued imports: "+juce::String(current.queuedSysexFiles),juce::dontSendNotification);
+        const auto& incoming=current.sysexInput;
+        sysexInputStatus.setText(juce::String(incoming.stopped?"INPUT STOPPED | ":incoming.inFlight?"Receiving | ":"Input | ")+"Queued: "+juce::String(incoming.queuedFrames)+" / "+juce::String(incoming.queuedBytes)+" bytes (~"+juce::String(incoming.queuedMilliseconds)+" ms) | UART packets: "+juce::String(incoming.sent)+" | Rejected: "+juce::String(incoming.rejected),juce::dontSendNotification);
+        sysexInputStatus.setTooltip((incoming.stopped?juce::String(incoming.error):"UART delivery does not confirm firmware acceptance.")+"\nPartial frame: "+juce::String(incoming.partialBytes)+" bytes. Queue peak: "+juce::String(incoming.highWaterBytes)+" bytes.\nChecksum errors: "+juce::String(incoming.checksumErrors)+" | Framing errors: "+juce::String(incoming.framingErrors)+" | Queue overflows: "+juce::String(incoming.overflowErrors)+" | Receiver errors: "+juce::String(incoming.firmwareErrors)+"\nLast Roland header (hex): device="+juce::String::toHexString(int(incoming.lastDevice))+" model="+juce::String::toHexString(int(incoming.lastModel))+" command="+juce::String::toHexString(int(incoming.lastCommand))+" (80 = unavailable). Match device ID to the D-20 MIDI Exclu Unit# setting.");
+        resetSysexInput.setEnabled(incoming.stopped||incoming.queuedFrames||incoming.partialBytes||incoming.inFlight);
+        settings->setMessage(loadError.isNotEmpty()?loadError:incoming.stopped?juce::String(incoming.error):"For bulk receive, select the matching original DATA TRANSFER Load mode and confirm memory protection before sending.");
+        break;
+    }
+    default:
+        createFloppy.setEnabled(floppy.ready&&idle);
+        insertFloppy.setEnabled(current.loaded&&!current.busy&&idle);ejectFloppy.setEnabled(media.has_value()&&idle);
+        refreshFloppy.setEnabled(media.has_value()&&!media->path.empty()&&idle);saveFloppy.setEnabled(media.has_value()&&idle);getFloppyFiles.setEnabled(media.has_value()&&floppy.ready&&idle);putFloppyFile.setEnabled(media.has_value()&&floppy.ready&&idle&&!media->writeProtected);
+        showFloppyFiles.setEnabled(media.has_value()&&media->externalLinked&&!media->path.empty()&&idle);
+        createFloppy.setTooltip(floppy.ready?"Create a native D-20 .img using FluxEngine CLI":floppy.status);
+        floppyDetails.setText(media?mediaText+"\n"+juce::String::fromUTF8(media->path.c_str()):"No floppy inserted. Create or insert a native D-20 .img.",juce::dontSendNotification);floppyDetails.setTooltip(floppyDetails.getText());
+        settings->setMessage(floppy.status);
+        break;
+    }
+}
+void D20Editor::paint(juce::Graphics& g) {
+    g.fillAll(juce::Colour(0xff11171c));
+    g.addTransform(juce::AffineTransform::scale(float(d20Processor.editorZoom)/100.0f));
+    g.setGradientFill(juce::ColourGradient(juce::Colour(0xff252c32),0,0,juce::Colour(0xff11171c),0,78,false));g.fillRect(0,0,1280,78);
+    g.setColour(juce::Colour(0xff657078).withAlpha(0.35f));g.drawHorizontalLine(78,0,1280);
+    g.setColour(juce::Colours::whitesmoke);g.setFont(22.0f);g.drawText("D-20 Emulator",20,10,700,30,juce::Justification::centredLeft);
+    g.setColour(juce::Colours::lightgrey);g.setFont(12.0f);g.drawText(FrontPanel::holdHint()+" Use native Save for songs and patterns.",20,(d20Processor.showKeyboard||settings->isVisible()||toolsDialog->isVisible())?562:422,1120,20,juce::Justification::centredLeft);
+}
+void D20Editor::resized() {
+    configMenu.setBounds(715,12,125,30);sysexMenu.setBounds(850,12,125,30);floppyMenu.setBounds(985,12,125,30);toolsMenu.setBounds(1120,12,140,30);
+    floppyStatus.setBounds(20,46,1240,25);panel.setBounds(10,80,1260,d20Processor.showKeyboard?420:280);status.setBounds(20,panel.getBottom()+10,1240,42);
+    // Scale child components rather than the AudioProcessorEditor itself: its
+    // transform is owned by the host's independent DPI/content-scale support.
+    const auto scale=juce::AffineTransform::scale(float(d20Processor.editorZoom)/100.0f);
+    for(int i=0;i<getNumChildComponents();++i)getChildComponent(i)->setTransform(scale);
+    const int logicalHeight=(d20Processor.showKeyboard||settings->isVisible()||toolsDialog->isVisible())?590:450;
+    versionLabel.setBounds(1160,logicalHeight-28,100,20);
+    settings->setBounds(0,0,1280,logicalHeight);
+    toolsDialog->setBounds(0,0,1280,logicalHeight);
+    // Two equal columns with a 16px gutter; separate view controls from power.
+    sectionLabels[0].setBounds(0,0,692,20);
+    firmware.setBounds(0,26,338,32);presets.setBounds(354,26,338,32);configPaths.setBounds(0,66,692,32);
+    sectionLabels[1].setBounds(0,106,692,20);
+    locateFlux.setBounds(0,132,338,32);fluxStatus.setBounds(354,130,338,36);
+    showKeyboard.setBounds(0,182,338,32);zoomLabel.setBounds(354,182,70,32);zoom.setBounds(424,182,268,32);
+    sectionLabels[2].setBounds(0,222,692,20);
+    boot.setBounds(0,248,161,32);warm.setBounds(177,248,161,32);cancelRom.setBounds(354,248,161,32);copyDiagnostics.setBounds(531,248,161,32);
+    diagnostics.setBounds(0,288,692,30);
+    sectionLabels[3].setBounds(0,0,692,20);sysexIn.setBounds(0,26,692,34);sysexOut.setBounds(0,70,692,34);safeSysexPacing.setBounds(0,110,692,30);sysexHelp.setBounds(0,144,692,34);
+    sectionLabels[4].setBounds(0,180,692,20);importSysex.setBounds(0,208,180,32);exportSysex.setBounds(192,208,180,32);clearCapture.setBounds(384,208,180,32);resetSysexInput.setBounds(576,208,116,32);captureStatus.setBounds(0,248,692,30);sysexInputStatus.setBounds(0,284,692,34);
+    sectionLabels[5].setBounds(0,0,692,20);floppyDetails.setBounds(0,28,692,52);createFloppy.setBounds(0,90,210,32);insertFloppy.setBounds(222,90,210,32);ejectFloppy.setBounds(444,90,210,32);
+    refreshFloppy.setBounds(0,136,210,32);saveFloppy.setBounds(222,136,210,32);sectionLabels[6].setBounds(0,188,692,20);
+    getFloppyFiles.setBounds(0,214,210,32);putFloppyFile.setBounds(222,214,210,32);showFloppyFiles.setBounds(444,214,210,32);floppyHelp.setBounds(0,264,692,50);
+}
+void D20Editor::showTools(unsigned operation){if(pickerActive)return;panel.releaseHeldButtons();settings->close();toolsDialog->show(operation);updateEditorSize();timerCallback();}
+void D20Editor::toolsFile(unsigned operation){
+    const auto options=toolsDialog->options();const auto d110Options=toolsDialog->d110Options();
+    const bool batch=operation==2&&d20::tools::midiBatch(options);
+    const auto title=batch?"Choose rhythm MIDI export destination folder":operation==0?"Open D-20 native file":operation==2?"Export D-20 MIDI":operation==3?"Select owned factory tone ROM":"Choose D-110 export destination folder";
+    const auto filter=operation==0?"*.111;*.222;*.333;*.444;*.syx;*.mid;*.midi":operation==2?"*.mid":operation==3?"*.bin;*.BIN":"*";
+    if(!beginPicker(title,juce::File::getSpecialLocation(juce::File::userHomeDirectory),filter,false))return;
+    const int flags=(operation==4||batch)?(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectDirectories):(operation==2?juce::FileBrowserComponent::saveMode:juce::FileBrowserComponent::openMode)|juce::FileBrowserComponent::canSelectFiles;
+    launchPicker(flags,[this,operation,options,d110Options,batch](const juce::File& file){
+        if(operation==0)d20Processor.tools->load(file);
+        else if(operation==2)d20Processor.tools->exportMidi(batch?file:file.withFileExtension("mid"),options,toolsFactory);
+        else if(operation==4)d20Processor.tools->exportD110(file,d110Options);
+        else{toolsFactory=file;toolsDialog->factoryLabel.setText(file.getFileName()+" (validated during export)",juce::dontSendNotification);}
+    });
+}

@@ -1,0 +1,127 @@
+#pragma once
+#include "session_state.h"
+#include "audio_transport.h"
+#include "sound_renderer.h"
+#include "panel_controls.h"
+#include "midi_stream.h"
+#include "sysex_input.h"
+#include <functional>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
+#include <future>
+#include <optional>
+
+namespace d20 {
+void retainBackgroundReaderModule();
+// Host adapter: bounded commands, one machine owner, copied views. The Machine
+// and management paths stay off processBlock; noexcept transport methods form
+// the realtime boundary. Explicit offline rendering alone may wait for audio.
+class HostSession {
+public:
+    enum class Action { Load, ColdReset, WarmReset, MultiPerf, Restore, Relink, Defaults, PanelTap, ValueSlider, PanelHoldDown, PanelHoldUp, KeyboardKey, MasterVolume, MidiImport, FloppyInsert, FloppyEject, ToolsSnapshot };
+    enum class AudioStatus { Unavailable, Ready, Running };
+    struct View {
+        MachineSnapshot machine;
+        std::string status = "Select firmware and preset ROM folders";
+        SoundRenderer::VoiceDiagnostics voices;
+        std::string floppyMessage,romLoadError,romDefaultsMessage;
+        bool romLoading=false, restoringState=false;
+        // A value of zero means a previous state exists without a save timestamp.
+        std::optional<std::int64_t> previousStateTime;
+        std::string previousStateFile;
+        unsigned masterVolume=1023;
+        unsigned capturedSysexBytes=0,midiOutputErrors=0,queuedSysexFiles=0;
+        SysexInput::View sysexInput;
+        bool loaded = false, busy = false, audioReady = false, reverbReady = false;
+        AudioStatus audioStatus = AudioStatus::Unavailable;
+        std::uint64_t completed = 0, audioBlocks = 0, transportTicks = 0, droppedBlocks = 0, droppedMidi = 0, underrunFrames = 0;
+    };
+    using Loader = std::function<Firmware(const SessionState&)>;
+    using RendererFactory = std::function<std::unique_ptr<SoundRenderer>(const Firmware&)>;
+    using DefaultsReader=std::function<SessionState()>;
+    using DefaultsWriter=std::function<void(const SessionState&,bool)>;
+    explicit HostSession(Loader loader = {}, RendererFactory renderer = {}, unsigned romTimeoutMs=10000,DefaultsReader defaultsReader={},DefaultsWriter defaultsWriter={});
+    ~HostSession();
+    HostSession(const HostSession&) = delete;
+    HostSession& operator=(const HostSession&) = delete;
+    bool submit(Action action, std::shared_ptr<const Firmware> firmware = {},
+                std::shared_ptr<const SessionState> saved = {});
+    bool tapPanel(unsigned row,unsigned column,const PanelBinding* release=nullptr);
+    bool holdPanel(unsigned row,unsigned column,bool down);
+    bool setValueSlider(unsigned value);
+    bool keyboardKey(unsigned note,bool down);
+    bool setMasterVolume(unsigned value);
+    bool insertFloppy(const FloppyState&, const FloppyState* expected = nullptr,
+                      std::future<std::string>* completion = nullptr);
+    bool ejectFloppy();
+    void setFloppyWriter(std::function<void(const FloppyState&)>);
+
+    bool importSysex(std::shared_ptr<const std::vector<Byte>>,bool filePacing=true);
+    bool receiveSysex(const Byte*,unsigned);
+    void partialSysex(unsigned);
+    void sysexAssemblyError(const std::string&);
+    void resetSysexInput();
+    void setSafeSysexPacing(bool);
+    void sysexSourceChanged();
+    void setSysexOutput(std::function<void(const MidiMessage&)>);
+    std::vector<Byte> capturedSysex() const;
+    void clearSysexCapture();
+    bool readMidi(MidiMessage&,std::uint64_t gen,std::uint64_t stream,std::uint64_t end,unsigned latency,unsigned& byteBudget) noexcept;
+    std::shared_ptr<const SessionState> savedState() const;
+    std::future<std::shared_ptr<const ToolsMemory>> toolsSnapshot();
+    void cancelRomLoad();
+    void reportError(const std::string& message);
+    View view() const;
+    std::uint64_t startStream(bool running=true);
+    std::uint64_t audioGeneration() const noexcept { return generation.load(std::memory_order_acquire); }
+    bool enqueueAudio(const AudioBlock& block) noexcept;
+    bool awaitOfflineAudio(std::uint64_t ticket,std::uint64_t generation);
+    // Audio consumer only. Late/missing packets are silent; no locks/waits.
+    void readAudio(float* left,float* right,unsigned frames,std::uint64_t sampleStart,
+                   std::uint64_t generation,std::uint64_t stream,unsigned latency) noexcept;
+private:
+    static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
+    struct Command { Action action; std::shared_ptr<const Firmware> firmware; std::shared_ptr<const SessionState> saved; unsigned first=0,second=0; std::shared_ptr<const std::vector<Byte>> midi; std::uint64_t romEpoch=0; std::shared_ptr<std::promise<std::shared_ptr<const ToolsMemory>>> snapshot; std::optional<PanelBinding> panelRelease; std::optional<FloppyState> expectedFloppy; std::shared_ptr<std::promise<std::string>> floppyCompletion; };
+    bool input(Action,unsigned,unsigned,const PanelBinding* release=nullptr);
+    void work();
+    // Returns true when a transactional relink has already booted the new machine.
+    bool applyLifecycleCommand(const Command&,std::unique_ptr<Machine>&,std::unique_ptr<SoundRenderer>&,
+                               SessionState&,bool& savedStateChanged,std::string& status);
+    std::shared_ptr<const Firmware> loadBounded(const SessionState&,std::uint64_t epoch,SessionState* resolved=nullptr,bool defaults=false,unsigned saveDefaults=0,std::string* warning=nullptr);
+    mutable std::mutex mutex;
+    std::condition_variable wake;
+    std::deque<Command> commands;
+    View published;
+    bool quitting = false;
+    Loader loader;
+    RendererFactory rendererFactory;
+    unsigned romTimeoutMs;
+    DefaultsReader defaultsReader;
+    DefaultsWriter defaultsWriter;
+    std::shared_ptr<std::atomic<std::uint64_t>> romLoadEpoch=std::make_shared<std::atomic<std::uint64_t>>(0);
+    std::shared_ptr<const SessionState> saved, pendingRestore;
+    std::unique_ptr<SpscRing<AudioBlock,65>> audioQueue=std::make_unique<SpscRing<AudioBlock,65>>();
+    std::unique_ptr<SpscRing<MidiWireEvent,32769>> midiOutput=std::make_unique<SpscRing<MidiWireEvent,32769>>();
+    MidiWireEvent midiReading{};bool midiReadingValid=false;
+    MidiStream midiReader;std::uint64_t midiReadGeneration=0,midiReadStream=0;
+    mutable std::mutex midiMutex;
+    std::vector<Byte> sysexCapture;
+    std::function<void(const MidiMessage&)> sysexOutput;
+    std::function<void(const FloppyState&)> floppyWriter;
+    unsigned pendingImportCount=0; // Protected by mutex.
+    unsigned pendingKeyboardCount=0; // Commands plus scheduled scanner edges; protected by mutex.
+    SysexInput sysexInput; // Selected-port FIFO; protected by mutex.
+    bool sysexWake=false,sysexResetPending=false,sysexFileInFlight=false;
+    SpscRing<RenderedAudio, 129> outputQueue;
+    RenderedAudio reading{}; // exclusively owned by the audio consumer
+    bool readingValid = false;
+    std::uint64_t readingGeneration = 0, readingStream = 0, readingOrigin = 0;
+    std::atomic<std::uint64_t> missingFrames{0}, processedTicket{0};
+    std::atomic<bool> transportFault{false}, audioWorkerWaiting{false};
+    bool streamRunning=false; // Guarded by mutex.
+    std::atomic<std::uint64_t> generation{0}, stream{0}, droppedAudio{0};
+    std::thread worker;
+};
+}

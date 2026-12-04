@@ -1,0 +1,20 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>D-20 boot monitor</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#10151c;color:#e4eaf0;font:15px system-ui}header{padding:24px 30px;border-bottom:1px solid #334052}h1{font-size:24px;margin:0 0 8px}p{color:#aebccd;margin:6px 0}button{background:#23384d;color:#e4eaf0;border:1px solid #547089;border-radius:6px;padding:9px 15px;margin:12px 8px 0 0;cursor:pointer}main{display:grid;grid-template-columns:1fr 1fr;gap:20px;padding:24px}section{background:#18212d;border:1px solid #334052;border-radius:10px;padding:22px;min-width:0}h2{font-size:16px;color:#b1c1d3}pre{white-space:pre-wrap;overflow:auto;height:390px;font:12px/1.7 monospace}canvas{width:100%;image-rendering:pixelated;background:#1c3021;border:12px solid #0c1118;border-radius:7px}#stats{white-space:pre-line;font:13px/1.8 monospace;margin-top:15px}input{width:100%;margin-top:20px}#status{color:#ffc476}body.panel main{display:block}body.panel #traceSection,body.panel header{display:none}body.panel section{max-width:800px;margin:auto}@media(max-width:850px){main{grid-template-columns:1fr}}
+</style>
+<header><h1>Roland D-20 · Boot monitor</h1><p>Recorded firmware execution · A/B 1.12 + C 1.11 · diagnostic replay</p><button id="play">Replay boot</button><button id="pop">Open LCD window</button><p id="status"></p></header>
+<main><section id="traceSection"><h2>BOOT TRACE</h2><pre id="trace"></pre></section><section><h2>FIRMWARE LCD · 16 × 2</h2><canvas id="lcd" width="624" height="148"></canvas><div id="stats"></div><input id="seek" type="range" min="0" value="0" aria-label="Boot frame"><p>Scrub or replay the recorded LCD states. Use the native harness for a fresh boot.</p></section></main>
+<script>
+const capture=/*CAPTURE*/[];
+const states=capture.filter(e=>e.type==='state'), $=id=>document.getElementById(id);
+let frame=0,timer,popup;
+function draw(s){if(!s)return;const c=$('lcd').getContext('2d');c.fillStyle='#1c3021';c.fillRect(0,0,624,148);c.fillStyle='#a6e866';c.font='bold 36px monospace';c.textBaseline='top';s.lcd.forEach((code,i)=>{const x=24+i%16*36,y=22+Math.floor(i/16)*58;if(code<16){for(let gy=0;gy<8;gy++)for(let gx=0;gx<5;gx++)if(s.glyphs[(code%8)*8+gy]&(1<<(4-gx)))c.fillRect(x+gx*5,y+gy*5,4,4)}else c.fillText(String.fromCharCode(code),x,y)});const hex=n=>n.toString(16).toUpperCase().padStart(4,'0');$('stats').textContent=`t = ${s.time_ms} ms   A/B PC ${hex(s.ab_pc)}   C PC ${hex(s.c_pc)}\nSerial A/B → C: ${s.ab_to_c} bytes   C → A/B: ${s.c_to_ab} bytes\nInstructions: A/B ${s.ab_instructions}   C ${s.c_instructions}\nTimer 0: ${s.timer_overflows??0} overflows / ${s.timer_irqs??0} IRQs\nCSI/O: ${s.csio_irqs??0} IRQs   LCD DMA: ${s.lcd_dma_bytes??0} bytes\nA/B Timer1: ${s.ab_timer_overflows??0} overflows / ${s.ab_timer_handlers??0} handlers\nBattery ADC: ${s.battery_adc??0}   Factory init: ${s.factory_initializations??0}`;$('seek').value=frame}
+function show(){draw(states[frame]);if(popup&&!popup.closed)popup.postMessage({d20frame:frame},location.origin==='null'?'*':location.origin)}
+$('seek').max=Math.max(0,states.length-1);$('seek').oninput=()=>{clearInterval(timer);frame=+$('seek').value;show()};
+$('play').onclick=()=>{clearInterval(timer);frame=0;show();timer=setInterval(()=>{frame++;if(frame>=states.length){clearInterval(timer);frame=states.length-1;return}show()},40)};
+$('pop').onclick=()=>{popup=window.open(location.href.split('#')[0]+'#lcd','d20lcd','width=740,height=410')};
+if(location.hash==='#lcd')document.body.classList.add('panel');
+window.addEventListener('message',e=>{if(e.source===window.opener&&Number.isInteger(e.data?.d20frame)){frame=Math.max(0,Math.min(states.length-1,e.data.d20frame));draw(states[frame])}});
+$('trace').textContent=capture.filter(e=>e.type==='event').map(e=>`[${e.board}] PC ${e.pc.toString(16).toUpperCase().padStart(4,'0')}  ${e.message}`).join('\n');
+$('status').textContent=capture.findLast(e=>['end','ready'].includes(e.type))?.message||'No capture loaded';frame=Math.max(0,states.length-1);show();
+</script></html>
