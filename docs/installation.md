@@ -121,15 +121,24 @@ stream through both the host and direct port. For Logic Pro, see **Logic Pro AU 
 through IAC** in `Source/docs/sysex-input.md` in the release documentation.
 That guide also covers safe pacing and input errors.
 
-## Optional floppy-image support
+## Virtual floppies and optional FluxEngine setup
 
-Core playback, native MIDI/SysEx and Tools exports do not need an external CLI.
-Floppy-image operations that invoke [FluxEngine](https://github.com/davidgiven/fluxengine) require a separately installed,
-compatible FluxEngine CLI. Locate its executable in **Config → FluxEngine CLI**.
-It is not bundled because its availability and disk support vary by platform.
-Do not assume Windows/macOS disk support from a successful emulator install;
-verify your chosen FluxEngine build and image format. Firmware, presets and
-reverb emulation need no such tool.
+**Create Floppy**, **Insert Floppy**, **Eject Floppy**, and **Save Floppy As**
+work directly with D-20 `.img` files. Create saves a formatted image and leaves
+the drive empty until you insert it. The D-20's own DATA TRANSFER operations
+also work on mounted images without an external CLI.
+
+**Refresh Floppy**, **Export native files**, **Import native file**, and
+**Show native-file folder** require a compatible
+[FluxEngine](https://github.com/davidgiven/fluxengine) CLI. Use
+**Floppy → Specify FluxEngine Location** to select it. With the CLI configured,
+the emulator can mirror the image's native files into an adjacent `.img.files`
+folder. Without the CLI, the emulator creates and saves the `.img` alone.
+
+See the [Floppy command guide](virtual-floppy-plan.md) for the full menu,
+physical drive selection, right-click access, and when to use Refresh versus
+Import. In an installer or
+manual ZIP, the guide is at `Documentation/Source/docs/virtual-floppy-plan.md`.
 
 ## Update, rollback and removal
 

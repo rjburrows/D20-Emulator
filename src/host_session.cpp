@@ -144,7 +144,7 @@ bool HostSession::setValueSlider(unsigned value) {
 bool HostSession::setMasterVolume(unsigned value) {
     return value<=1023 && input(Action::MasterVolume,value,0);
 }
-bool HostSession::input(Action action,unsigned first,unsigned second,const PanelBinding* release) {
+bool HostSession::input(Action action,unsigned first,unsigned second,const PanelBinding* release, std::future<std::string>* completion) {
     std::lock_guard<std::mutex> lock(mutex);
     const bool keyRelease=action==Action::KeyboardKey&&second==0;
     if(quitting || !published.loaded || (!keyRelease&&(published.busy || pendingRestore)) || !published.machine.fault.empty())return false;
@@ -157,6 +157,10 @@ bool HostSession::input(Action action,unsigned first,unsigned second,const Panel
     if(action==Action::KeyboardKey&&pendingKeyboardCount>=(keyRelease?65u:64u))return false;
     Command command{action,{},{},first,second};
     if(release)command.panelRelease=*release;
+    if (completion) {
+        command.floppyCompletion = std::make_shared<std::promise<std::string>>();
+        *completion = command.floppyCompletion->get_future();
+    }
     commands.push_back(std::move(command));if(action==Action::KeyboardKey)++pendingKeyboardCount;wake.notify_one();return true;
 }
 bool HostSession::insertFloppy(const FloppyState& media, const FloppyState* expected,
@@ -171,7 +175,7 @@ bool HostSession::insertFloppy(const FloppyState& media, const FloppyState* expe
     }
     commands.push_back(std::move(c));wake.notify_one();return true;
 }
-bool HostSession::ejectFloppy(){return input(Action::FloppyEject,0,0);}
+bool HostSession::ejectFloppy(std::future<std::string>* completion){return input(Action::FloppyEject,0,0,nullptr,completion);}
 void HostSession::setFloppyWriter(std::function<void(const FloppyState&)> writer){std::lock_guard<std::mutex> lock(mutex);floppyWriter=std::move(writer);}
 bool HostSession::importSysex(std::shared_ptr<const std::vector<Byte>> bytes,bool filePacing) {
     if(!filePacing)return bytes&&receiveSysex(bytes->data(),unsigned(bytes->size()));
@@ -420,7 +424,15 @@ void HostSession::work() {
     AudioBlock audio;
     std::uint64_t currentGeneration=0,currentStream=0;
     std::string floppyMessage;
+    std::uint64_t physicalWriteDeadline = 0;
     const auto syncFloppy=[&]{if(machine&&active.floppy&&machine->floppyDirty()&&!machine->snapshot().floppyBusy){
+        const bool physical = active.floppy->link && active.floppy->link->physicalDrive >= 0;
+        if (physical) {
+            // The native controller may go idle between writes. Publish only
+            // after the firmware confirms the entire disk operation.
+            if (!physicalWriteDeadline || machine->snapshot().lcd.row(0).find("Complete") != 0) return;
+            physicalWriteDeadline = 0;
+        }
         active.floppy->image=std::make_shared<const std::vector<Byte>>(machine->floppyBytes());machine->clearFloppyDirty();savedStateChanged=true;
         std::function<void(const FloppyState&)> writer;{std::lock_guard<std::mutex> lock(mutex);writer=floppyWriter;}
         if(writer&&active.floppy->externalLinked&&!active.floppy->writeProtected)writer(*active.floppy);
@@ -605,6 +617,12 @@ void HostSession::work() {
             inputDeadlines.pop_front();++published.completed;
         }
         if (machine) {
+            if (physicalWriteDeadline) {
+                const auto page = nextMachine.lcd.row(0);
+                if (machine->ticks() >= physicalWriteDeadline || page.find("Error") != std::string::npos
+                    || page.find("Protect") != std::string::npos || page.find("Part1") == 0)
+                    physicalWriteDeadline = 0;
+            }
             const auto lamp = panelLamp("startStop", nextMachine.panelLeds);
             if (lamp && lamp != previousTransportLamp)
                 transportClockUntil = machine->ticks() + transportLampTimeout;
@@ -612,8 +630,9 @@ void HostSession::work() {
             idleClock = !inputDeadlines.empty() || machine->ticks() < panelSettleUntil
                 || sysexInput.active() || sysexFileInFlight || !imports.empty()
                 || machine->queuedMidiBytes() != 0 || nextMachine.floppyBusy
-                || lamp == 2 || machine->ticks() < transportClockUntil;
+                || lamp == 2 || machine->ticks() < transportClockUntil || physicalWriteDeadline != 0;
         }
+        published.physicalFloppyWrite = physicalWriteDeadline != 0;
         if (control && !panelInput(command.action)) {
             if(command.action!=Action::Defaults)++published.completed;
             if (!failed && machine && published.machine.fault.empty() && commands.empty())
@@ -684,6 +703,7 @@ void HostSession::work() {
         std::string floppyMountError;
         try {
             if(control && !panelInput(command.action)) {
+                physicalWriteDeadline = 0;
                 {std::lock_guard<std::mutex> lock(mutex);if(sysexInput.active()||pendingImportCount||sysexFileInFlight)sysexInput.fail("D-20 restart interrupted buffered SysEx");}
                 cancelledInputs=unsigned(inputDeadlines.size());inputDeadlines.clear();idleClock=false;panelSettleUntil=0;transportClockUntil=0;previousTransportLamp=0;{std::lock_guard<std::mutex> lock(mutex);pendingImportCount-=unsigned(imports.size());}imports.clear();importOffset=0;
             }
@@ -713,13 +733,14 @@ void HostSession::work() {
                              || active.floppy->link != command.expectedFloppy->link))
                         floppyMountError = "Floppy changed during native-file operation; try again";
                     else if (command.action == Action::FloppyInsert) {
+                        physicalWriteDeadline = 0;
                         const auto& media = *command.saved->floppy;
                         machine->insertFloppy(*media.image, media.writeProtected);
                         active.floppy = media;
                         floppyMessage = "Floppy inserted";
                         savedStateChanged = true;
                     }
-                    else {machine->ejectFloppy();active.floppy.reset();floppyMessage="No floppy inserted";savedStateChanged=true;}
+                    else {physicalWriteDeadline=0;machine->ejectFloppy();active.floppy.reset();floppyMessage="No floppy inserted";savedStateChanged=true;}
                     if (!floppyMountError.empty()) floppyMessage = floppyMountError;
                     inputDeadlines.push_back(machine->ticks());
                 } else if(command.action==Action::MidiImport){
@@ -731,8 +752,19 @@ void HostSession::work() {
                     inputDeadlines.push_back(machine->ticks());
                 } else if(command.action==Action::KeyboardKey)
                     inputDeadlines.push_back(machine->setKeyboardKey(command.first,command.second!=0));
-                else if(command.action==Action::PanelTap)
+                else if(command.action==Action::PanelTap) {
+                    if (active.floppy && active.floppy->link && active.floppy->link->physicalDrive >= 0
+                        && command.first == 0) {
+                        if (command.second == 0) physicalWriteDeadline = 0;
+                        if (command.second == 7 && !active.floppy->writeProtected) {
+                            const auto page = machine->snapshot().lcd.row(0);
+                            if (page.find("Disk Save  Sure?") == 0 || page.find("DiskDelete Sure?") == 0
+                                || page.find("DiskFormat Sure?") == 0)
+                                physicalWriteDeadline = machine->ticks() + 90 * Machine::ticksPerSecond;
+                        }
+                    }
                     inputDeadlines.push_back(machine->tapPanelSwitch(command.first,command.second,command.panelRelease ? &*command.panelRelease : nullptr));
+                }
                 else if(command.action==Action::ValueSlider)
                     inputDeadlines.push_back(machine->setValueSlider(command.first));
                 else inputDeadlines.push_back(machine->holdPanelSwitch(command.first,command.second,command.action==Action::PanelHoldDown));

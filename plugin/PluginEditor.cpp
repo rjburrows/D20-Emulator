@@ -69,15 +69,15 @@ D20Editor::D20Editor(D20Processor& p) : AudioProcessorEditor(p), d20Processor(p)
     zoom.setSelectedId(int(p.editorZoom),juce::dontSendNotification);
     zoom.onChange=[this]{d20Processor.editorZoom=unsigned(zoom.getSelectedId());updateEditorSize();};
     zoom.setTooltip("Scale the complete interface. All levels remain available on any display.");
-    const char* headings[]={"ROM locations","FluxEngine CLI","Power and diagnostics","Direct MIDI ports","Files and capture","Mounted floppy","Native file access"};
-    for(unsigned i=0;i<7;++i){auto& label=sectionLabels[i];settings->page(i<3?0:i<5?1:2).addAndMakeVisible(label);label.setInterceptsMouseClicks(false,false);label.setText(headings[i],juce::dontSendNotification);label.setColour(juce::Label::textColourId,juce::Colour(0xff9ccfc2));}
-    for(auto* label:{&configPaths,&fluxStatus,&diagnostics})settings->page(0).addAndMakeVisible(label);
+    const char* headings[]={"ROM locations","Display","Power and diagnostics","Direct MIDI ports","Files and capture","Mounted floppy","Native file access","FluxEngine CLI"};
+    for(unsigned i=0;i<sectionLabels.size();++i){auto& label=sectionLabels[i];settings->page(i<3?0:i<5?1:2).addAndMakeVisible(label);label.setInterceptsMouseClicks(false,false);label.setText(headings[i],juce::dontSendNotification);label.setColour(juce::Label::textColourId,juce::Colour(0xff9ccfc2));}
+    for(auto* label:{&configPaths,&diagnostics})settings->page(0).addAndMakeVisible(label);
     for(auto* label:{&sysexHelp,&captureStatus})settings->page(1).addAndMakeVisible(label);
-    for(auto* label:{&floppyDetails,&floppyHelp})settings->page(2).addAndMakeVisible(label);
+    for(auto* label:{&floppyDetails,&floppyHelp,&fluxStatus})settings->page(2).addAndMakeVisible(label);
     for(auto* label:{&configPaths,&fluxStatus,&diagnostics,&sysexHelp,&captureStatus,&floppyDetails,&floppyHelp}){label->setColour(juce::Label::textColourId,juce::Colours::lightgrey);label->setFont(juce::FontOptions(13.0f));label->setJustificationType(juce::Justification::topLeft);label->setMinimumHorizontalScale(1.0f);}
     diagnostics.setFont(juce::FontOptions(12.0f));
     sysexHelp.setText("Use one SysEx route at a time. Safe pacing may delay faster playback. An input error stops queued packets until Reset input; replay the complete transfer.",juce::dontSendNotification);
-    floppyHelp.setText("The .img is the mounted floppy. Its .img.files folder contains native files. Refresh Floppy imports external edits; native Save writes the image, then updates the folder.",juce::dontSendNotification);
+    floppyHelp.setText("FluxEngine creates the .img.files companion folder and lets Refresh Floppy import edits from it.",juce::dontSendNotification);
     firmware.setTooltip("Validated ROM locations are remembered for new instances. Saved projects keep their own locations.");presets.setTooltip(firmware.getTooltip());
     boot.setTooltip("Cold boot initializes factory sound RAM. Save your sounds before using it.");warm.setTooltip("Restart firmware while retaining sound RAM.");
     importSysex.onClick=[this]{sysexFile(false);};exportSysex.onClick=[this]{sysexFile(true);};
@@ -94,17 +94,33 @@ D20Editor::D20Editor(D20Processor& p) : AudioProcessorEditor(p), d20Processor(p)
     sysexOut.setTooltip("Optional direct SysEx output, independent of host routing. Ports stay selected until this instance closes.");
     sysexIn.onChange=[this]{const int i=sysexIn.getSelectedId()-2;loadError=d20Processor.setSysexMidiInput(i>=0?midiInputs[i].identifier:juce::String{})?juce::String{}:"Could not open SysEx MIDI input";};
     sysexOut.onChange=[this]{const int i=sysexOut.getSelectedId()-2;loadError=d20Processor.setSysexMidiOutput(i>=0?midiOutputs[i].identifier:juce::String{})?juce::String{}:"Could not open SysEx MIDI output";};
-    settings->page(0).addAndMakeVisible(locateFlux);
-    for(auto* button:{&createFloppy,&insertFloppy,&ejectFloppy,&refreshFloppy,&saveFloppy,&getFloppyFiles,&putFloppyFile,&showFloppyFiles})settings->page(2).addAndMakeVisible(button);
+    settings->page(2).addAndMakeVisible(floppyDrive);
+    floppyDrive.setComponentID("floppy.drive");
+    floppyDrive.addItem("Use Virtual Floppy", 1);
+    floppyDrive.addItem("Use Physical Floppy drive:0", 2);
+    floppyDrive.addItem("Use Physical Floppy drive:1", 3);
+    floppyDrive.onChange = [this] {
+        const auto selected = floppyDrive.getSelectedId() - 2;
+        auto& manager = *d20Processor.floppies;
+        if (!manager.selectDrive(selected))
+            floppyDrive.setSelectedId(manager.view().physicalDrive + 2, juce::dontSendNotification);
+    };
+    for (auto* button : floppyControls()) settings->page(2).addAndMakeVisible(button);
+    fluxStatus.setComponentID("floppy.fluxStatus");
     locateFlux.setComponentID("floppy.locate");createFloppy.setComponentID("floppy.create");insertFloppy.setComponentID("floppy.insert");ejectFloppy.setComponentID("floppy.eject");refreshFloppy.setComponentID("floppy.refresh");saveFloppy.setComponentID("floppy.saveAs");
+    createFloppy.setTooltip("Create a blank, formatted D-20 .img");
     locateFlux.onClick=[this]{floppyFile(0);};createFloppy.onClick=[this]{floppyFile(1);};insertFloppy.onClick=[this]{floppyFile(2);};saveFloppy.onClick=[this]{floppyFile(3);};
-    ejectFloppy.onClick=[this]{loadError=d20Processor.session.ejectFloppy()?juce::String{}:"Floppy is busy";userChangePending=true;};
+    ejectFloppy.onClick=[this]{loadError=d20Processor.floppies->eject()?juce::String{}:"Floppy command could not be queued";userChangePending=true;};
     refreshFloppy.onClick=[this]{const auto state=d20Processor.session.savedState();if(!state->floppy||state->floppy->path.empty())return;
         juce::Component::SafePointer<D20Editor> safe(this);
-        juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::QuestionIcon,"Refresh Floppy","Reload the external floppy image and import changes from its .img.files folder? Use Save Floppy As first to preserve the mounted version.","Refresh Floppy","Cancel",settings.get(),juce::ModalCallbackFunction::create([safe](int result){if(safe&&result){auto saved=safe->d20Processor.session.savedState();if(saved->floppy)safe->d20Processor.floppies->refresh(juce::File(juce::String::fromUTF8(saved->floppy->path.c_str())),saved->floppy->writeProtected);}}));
+        juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::QuestionIcon,"Refresh Floppy","Reload the external floppy image and import changes from its .img.files folder? Use Save Floppy As first to preserve the mounted version.","Refresh Floppy","Cancel",settings->isVisible()?static_cast<juce::Component*>(settings.get()):this,juce::ModalCallbackFunction::create([safe](int result){if(safe&&result){auto saved=safe->d20Processor.session.savedState();if(saved->floppy)safe->d20Processor.floppies->refresh(juce::File(juce::String::fromUTF8(saved->floppy->path.c_str())),saved->floppy->writeProtected);}}));
     };
+    getFloppyFiles.setComponentID("floppy.getFiles");
+    putFloppyFile.setComponentID("floppy.putFile");
+    showFloppyFiles.setComponentID("floppy.showFiles");
     getFloppyFiles.onClick=[this]{floppyFile(4);};putFloppyFile.onClick=[this]{floppyFile(5);};
     showFloppyFiles.onClick=[this]{const auto media=d20Processor.session.savedState()->floppy;if(media&&!media->path.empty())juce::File(juce::String::fromUTF8(media->path.c_str())+".files").revealToUser();};
+    floppyStatus.setComponentID("floppy.status");
     addAndMakeVisible(floppyStatus);floppyStatus.setColour(juce::Label::textColourId,juce::Colour(0xff87c5b5));
     status.setComponentID("panel.status");
     addAndMakeVisible(status);
@@ -122,6 +138,7 @@ D20Editor::D20Editor(D20Processor& p) : AudioProcessorEditor(p), d20Processor(p)
     };
     boot.onClick = [send] { send(d20::HostSession::Action::ColdReset); };
     warm.onClick = [send] { send(d20::HostSession::Action::WarmReset); };
+    panel.onFloppyContextMenu = [this](auto position) { showFloppyContextMenu(position); };
     panel.onKeyboard=[this](unsigned note,bool down){return d20Processor.session.keyboardKey(note,down);};
     panel.onHold=[this](unsigned row,unsigned column,bool down) {
         const bool accepted=d20Processor.session.holdPanel(row,column,down);
@@ -130,6 +147,27 @@ D20Editor::D20Editor(D20Processor& p) : AudioProcessorEditor(p), d20Processor(p)
         return accepted;
     };
     panel.onKey = [this](unsigned row,unsigned column,const d20::PanelBinding* release) {
+        const auto floppy = d20Processor.floppies->view();
+        if (floppy.physicalDrive >= 0) {
+            if (floppy.busy) return false;
+            const auto machine = d20Processor.session.view().machine;
+            if (FloppyManager::isDiskSelection(machine, row, column))
+                return d20Processor.floppies->capturePhysicalForPanel(column);
+            if (row == 0 && column == 7 && machine.lcd.row(0).find("DiskFormat Sure?") == 0) {
+                juce::Component::SafePointer<D20Editor> safe(this);
+                juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::WarningIcon,
+                    "Format Physical Floppy", "Erase the disk in drive:" + juce::String(floppy.physicalDrive) + "?",
+                    "Format Disk", "Cancel", this,
+                    juce::ModalCallbackFunction::create([safe, drive = floppy.physicalDrive](int result) {
+                        if (!safe || !result) return;
+                        const auto selected = safe->d20Processor.floppies->view();
+                        if (selected.physicalDrive == drive && !selected.busy
+                            && safe->d20Processor.session.view().machine.lcd.row(0).find("DiskFormat Sure?") == 0)
+                            safe->d20Processor.session.tapPanel(0, 7);
+                    }));
+                return true;
+            }
+        }
         const bool accepted=d20Processor.session.tapPanel(row,column,release);
         userChangePending=userChangePending||accepted;
         loadError=accepted?juce::String{}:juce::String("Panel command could not be queued");
@@ -172,7 +210,7 @@ void D20Editor::updateEditorSize(){
 bool D20Editor::beginPicker(const juce::String& title,const juce::File& initial,const juce::String& filter,bool native){
     if(anyPickerActive.exchange(true,std::memory_order_acq_rel)){loadError="A file browser is already open; close it before opening another";return false;}
     pickerActive=true;++pickerSerial;
-    try{chooser=std::make_unique<juce::FileChooser>(title,initial,filter,native,false,toolsDialog->isVisible()?static_cast<juce::Component*>(toolsDialog.get()):settings.get());return true;}
+    try{chooser=std::make_unique<juce::FileChooser>(title,initial,filter,native,false,toolsDialog->isVisible()?static_cast<juce::Component*>(toolsDialog.get()):settings->isVisible()?static_cast<juce::Component*>(settings.get()):this);return true;}
     catch(const std::exception& error){loadError=juce::String("Could not open file browser: ")+error.what();}
     catch(...){loadError="Could not open file browser";}
     finishPicker();return false;
@@ -226,10 +264,54 @@ void D20Editor::sysexFile(bool save) {
         }
     });
 }
+std::array<juce::TextButton*,9> D20Editor::floppyControls() {
+    return {&createFloppy, &insertFloppy, &ejectFloppy, &saveFloppy, &locateFlux,
+            &refreshFloppy, &getFloppyFiles, &putFloppyFile, &showFloppyFiles};
+}
+void D20Editor::showFloppyContextMenu(juce::Point<int> screenPosition) {
+    if (pickerActive || settings->isVisible() || toolsDialog->isVisible()) return;
+    panel.releaseHeldButtons();
+    timerCallback();
+    juce::PopupMenu menu;
+    const juce::Component::SafePointer<D20Editor> safe(this);
+    const auto selectedDrive = d20Processor.floppies->view();
+    const bool cliReady = selectedDrive.ready;
+    juce::PopupMenu modes;
+    for (int index = 0; index < floppyDrive.getNumItems(); ++index) {
+        const auto drive = index - 1;
+        juce::PopupMenu::Item choice(floppyDrive.getItemText(index));
+        choice.setEnabled(drive < 0 || cliReady).setTicked(drive == selectedDrive.physicalDrive)
+            .setAction([safe, drive] {
+                if (!safe || safe->pickerActive) return;
+                safe->timerCallback();
+                if (safe->floppyDrive.isEnabled()) safe->d20Processor.floppies->selectDrive(drive);
+            });
+        modes.addItem(std::move(choice));
+    }
+    menu.addSubMenu("Floppy Drive", modes, floppyDrive.isEnabled());
+    menu.addSeparator();
+    for (auto* button : floppyControls()) {
+        const bool needsCli = button == &refreshFloppy || button == &getFloppyFiles
+            || button == &putFloppyFile || button == &showFloppyFiles;
+        if (button == &refreshFloppy || button == &locateFlux) menu.addSeparator();
+        auto title = button->getButtonText();
+        if (needsCli && !cliReady)
+            title = title.trimCharactersAtEnd(".") + " (FluxEngine not configured)";
+        juce::PopupMenu::Item item(title);
+        item.setEnabled(button->isEnabled()).setAction([safe, button] {
+            if (!safe || safe->pickerActive || safe->settings->isVisible() || safe->toolsDialog->isVisible()) return;
+            safe->timerCallback();
+            if (button->isEnabled() && button->onClick) button->onClick();
+        });
+        menu.addItem(std::move(item));
+    }
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&panel)
+        .withTargetScreenArea({screenPosition.x, screenPosition.y, 1, 1}));
+}
 void D20Editor::floppyFile(unsigned operation){
     const char* titles[]={"Specify FluxEngine CLI executable or installation folder","Create Floppy","Insert Floppy","Save Floppy As","Get native floppy files into folder","Put native file onto floppy"};
     const auto flux=operation==0 ? d20Processor.floppies->view() : FloppyManager::View{};
-    const auto hint=flux.executable.isNotEmpty()?flux.executable:flux.candidate;
+    const auto hint=flux.executable.isNotEmpty()?flux.executable:flux.rememberedLocation;
     if(!beginPicker(titles[operation],hint.isNotEmpty()?juce::File(hint):juce::File{},operation==0?"*":operation==5?"*.111;*.222;*.333;*.444":"*.img"))return;
     const int flags=operation==1||operation==3?juce::FileBrowserComponent::saveMode|juce::FileBrowserComponent::canSelectFiles:juce::FileBrowserComponent::openMode|(operation==4?juce::FileBrowserComponent::canSelectDirectories:operation==0?juce::FileBrowserComponent::canSelectFiles|juce::FileBrowserComponent::canSelectDirectories:juce::FileBrowserComponent::canSelectFiles);
     juce::Component::SafePointer<D20Editor> safe(this);launchPicker(flags,[safe,operation](const juce::File& file){if(!safe)return;auto& manager=*safe->d20Processor.floppies;bool accepted=false;
@@ -243,12 +325,24 @@ void D20Editor::timerCallback() {
     if(toolsDialog->isVisible()) {
         toolsDialog->setSystemTempo(current.loaded?current.machine.tempoBpm:0);
         toolsDialog->update(d20Processor.tools->view(),current.loaded&&!current.busy,
-                            media.has_value()&&floppy.ready&&!floppy.busy&&!current.machine.floppyBusy);
+                            media.has_value()&&floppy.physicalDrive<0&&floppy.ready&&!floppy.busy&&!current.machine.floppyBusy);
     }
     if(!romSelectionDirty&&!current.busy){firmwareFolder=savedState->firmwareFolder.empty()?juce::File{}:juce::File(juce::String::fromUTF8(savedState->firmwareFolder.c_str()));presetFolder=savedState->presetFolder.empty()?juce::File{}:juce::File(juce::String::fromUTF8(savedState->presetFolder.c_str()));}
-    const bool idle=!floppy.busy&&!current.machine.floppyBusy;
-    juce::String mediaText=media?"Floppy: "+juce::File(juce::String::fromUTF8(media->path.c_str())).getFileName()+(media->writeProtected?" [write-protected]":"")+(!media->externalLinked?" [project snapshot]":""):"No floppy inserted";
-    floppyStatus.setText(mediaText+" | "+(current.machine.floppyBusy?"Floppy active":current.floppyMessage.find("busy")!=std::string::npos?juce::String(current.floppyMessage):floppy.status),juce::dontSendNotification);
+    const bool idle = !floppy.busy && !current.machine.floppyBusy && !current.physicalFloppyWrite;
+    juce::String mediaText = "No Floppy Inserted";
+    if (media) {
+        if (media->link && media->link->physicalDrive >= 0) {
+            mediaText = "Floppy Inserted : drive:" + juce::String(media->link->physicalDrive)
+                + " via " + juce::String::fromUTF8(media->link->physicalCaptureName.c_str());
+        } else {
+            const auto filename = juce::File(juce::String::fromUTF8(media->path.c_str())).getFileName();
+            mediaText = "Floppy Inserted : " + (filename.isEmpty() ? juce::String("Project snapshot") : filename);
+        }
+    }
+    floppyStatus.setText(mediaText, juce::dontSendNotification);
+    const auto mediaStatus = current.machine.floppyBusy ? juce::String("Floppy active")
+        : current.floppyMessage.find("busy") != std::string::npos ? juce::String(current.floppyMessage)
+        : (floppy.completed != 0 || floppy.floppyActive) ? floppy.status : juce::String{};
 
     if (current.completed != observedCompletion && !current.busy) {
         observedCompletion = current.completed;
@@ -267,15 +361,30 @@ void D20Editor::timerCallback() {
     panel.update(current.machine, current.loaded && !current.busy && current.machine.fault.empty(), current.masterVolume,floppy.floppyActive,floppy.activitySerial);
     status.setText(panelStatus(current, loadError), juce::dontSendNotification);
     status.setTooltip(status.getText());
+    const bool virtualDrive = floppy.physicalDrive < 0;
+    const bool mounted = media.has_value() && idle && virtualDrive;
+    createFloppy.setEnabled(idle && virtualDrive);
+    insertFloppy.setEnabled(current.loaded && !current.busy && idle && virtualDrive);
+    ejectFloppy.setEnabled(mounted);
+    refreshFloppy.setEnabled(mounted && floppy.ready && !media->path.empty());
+    saveFloppy.setEnabled(mounted || (idle && floppy.recoveryPending));
+    saveFloppy.setButtonText(floppy.recoveryPending ? "Save Recovery Image..." : "Save Floppy As...");
+    floppyDrive.setSelectedId(floppy.physicalDrive + 2, juce::dontSendNotification);
+    floppyDrive.setEnabled(idle && current.loaded && !current.busy);
+    floppyDrive.setItemEnabled(2, floppy.ready);
+    floppyDrive.setItemEnabled(3, floppy.ready);
+    getFloppyFiles.setEnabled(mounted && floppy.ready);
+    putFloppyFile.setEnabled(mounted && floppy.ready && !media->writeProtected);
+    showFloppyFiles.setEnabled(mounted && floppy.ready && media->externalLinked && !media->path.empty());
+    locateFlux.setEnabled(!floppy.busy);
     if(!settings->isVisible())return;
     switch(settings->selectedPage()){
     case 0:
-        locateFlux.setEnabled(!floppy.busy);
         for (auto* button : {&boot, &warm}) button->setEnabled(current.loaded && !current.busy);
         firmware.setEnabled(!current.busy&&!anyPickerActive.load()); presets.setEnabled(!current.busy&&!anyPickerActive.load());
         cancelRom.setEnabled(current.romLoading);
         configPaths.setText("Firmware ROM folder: "+firmwareFolder.getFullPathName()+"\nPresets/Reverb ROM folder: "+presetFolder.getFullPathName(),juce::dontSendNotification);
-        configPaths.setTooltip(configPaths.getText());fluxStatus.setText(floppy.executable.isNotEmpty()?floppy.executable:floppy.candidate.isNotEmpty()?juce::String("Found: ")+floppy.candidate:floppy.status,juce::dontSendNotification);fluxStatus.setTooltip(floppy.status+"\n"+fluxStatus.getText());
+        configPaths.setTooltip(configPaths.getText());
         diagnostics.setText(juce::String("Build ")+JucePlugin_VersionString+"   MIDI: "+juce::String(current.machine.midiRxReads)+"   Lost blocks: "+juce::String(current.droppedBlocks)+"   Underrun frames: "+juce::String(current.underrunFrames)+"\nRejected MIDI: "+juce::String(d20Processor.rejectedMidiCount())+"   Wire rejects: "+juce::String(current.droppedMidi)+"   MIDI output errors: "+juce::String(current.midiOutputErrors),juce::dontSendNotification);
         if (current.restoringState || current.romLoading)
             settings->setMessage(status.getText() + " Cancel stops waiting for ROM files.");
@@ -294,13 +403,14 @@ void D20Editor::timerCallback() {
         break;
     }
     default:
-        createFloppy.setEnabled(floppy.ready&&idle);
-        insertFloppy.setEnabled(current.loaded&&!current.busy&&idle);ejectFloppy.setEnabled(media.has_value()&&idle);
-        refreshFloppy.setEnabled(media.has_value()&&!media->path.empty()&&idle);saveFloppy.setEnabled(media.has_value()&&idle);getFloppyFiles.setEnabled(media.has_value()&&floppy.ready&&idle);putFloppyFile.setEnabled(media.has_value()&&floppy.ready&&idle&&!media->writeProtected);
-        showFloppyFiles.setEnabled(media.has_value()&&media->externalLinked&&!media->path.empty()&&idle);
-        createFloppy.setTooltip(floppy.ready?"Create a native D-20 .img using FluxEngine CLI":floppy.status);
-        floppyDetails.setText(media?mediaText+"\n"+juce::String::fromUTF8(media->path.c_str()):"No floppy inserted. Create or insert a native D-20 .img.",juce::dontSendNotification);floppyDetails.setTooltip(floppyDetails.getText());
-        settings->setMessage(floppy.status);
+        fluxStatus.setText(floppy.ready ? floppy.executable : "Native File Operations Disabled",
+            juce::dontSendNotification);
+        fluxStatus.setTooltip(floppy.ready ? fluxStatus.getText()
+            : "Select a compatible FluxEngine CLI to enable native file operations. " + floppy.status);
+        floppyDetails.setText(mediaText, juce::dontSendNotification);
+        floppyDetails.setTooltip(floppyDetails.getText());
+        settings->setMessage(floppy.recoveryPending && mediaStatus.isEmpty()
+            ? juce::String("Save the recovery image before retrying.") : mediaStatus);
         break;
     }
 }
@@ -327,16 +437,23 @@ void D20Editor::resized() {
     sectionLabels[0].setBounds(0,0,692,20);
     firmware.setBounds(0,26,338,32);presets.setBounds(354,26,338,32);configPaths.setBounds(0,66,692,32);
     sectionLabels[1].setBounds(0,106,692,20);
-    locateFlux.setBounds(0,132,338,32);fluxStatus.setBounds(354,130,338,36);
-    showKeyboard.setBounds(0,182,338,32);zoomLabel.setBounds(354,182,70,32);zoom.setBounds(424,182,268,32);
-    sectionLabels[2].setBounds(0,222,692,20);
-    boot.setBounds(0,248,161,32);warm.setBounds(177,248,161,32);cancelRom.setBounds(354,248,161,32);copyDiagnostics.setBounds(531,248,161,32);
-    diagnostics.setBounds(0,288,692,30);
+    showKeyboard.setBounds(0,132,338,32);zoomLabel.setBounds(354,132,70,32);zoom.setBounds(424,132,268,32);
+    sectionLabels[2].setBounds(0,172,692,20);
+    boot.setBounds(0,198,161,32);warm.setBounds(177,198,161,32);cancelRom.setBounds(354,198,161,32);copyDiagnostics.setBounds(531,198,161,32);
+    diagnostics.setBounds(0,238,692,30);
     sectionLabels[3].setBounds(0,0,692,20);sysexIn.setBounds(0,26,692,34);sysexOut.setBounds(0,70,692,34);safeSysexPacing.setBounds(0,110,692,30);sysexHelp.setBounds(0,144,692,34);
     sectionLabels[4].setBounds(0,180,692,20);importSysex.setBounds(0,208,180,32);exportSysex.setBounds(192,208,180,32);clearCapture.setBounds(384,208,180,32);resetSysexInput.setBounds(576,208,116,32);captureStatus.setBounds(0,248,692,30);sysexInputStatus.setBounds(0,284,692,34);
-    sectionLabels[5].setBounds(0,0,692,20);floppyDetails.setBounds(0,28,692,52);createFloppy.setBounds(0,90,210,32);insertFloppy.setBounds(222,90,210,32);ejectFloppy.setBounds(444,90,210,32);
-    refreshFloppy.setBounds(0,136,210,32);saveFloppy.setBounds(222,136,210,32);sectionLabels[6].setBounds(0,188,692,20);
-    getFloppyFiles.setBounds(0,214,210,32);putFloppyFile.setBounds(222,214,210,32);showFloppyFiles.setBounds(444,214,210,32);floppyHelp.setBounds(0,264,692,50);
+    sectionLabels[5].setBounds(0,0,300,20);
+    floppyDrive.setBounds(354,0,338,32);
+    floppyDetails.setBounds(0,36,692,30);
+    createFloppy.setBounds(0,70,210,32);insertFloppy.setBounds(222,70,210,32);ejectFloppy.setBounds(444,70,210,32);
+    saveFloppy.setBounds(0,108,210,32);
+    sectionLabels[7].setBounds(0,148,692,20);
+    locateFlux.setBounds(0,172,338,32);fluxStatus.setBounds(354,172,338,38);
+    sectionLabels[6].setBounds(0,214,692,20);
+    refreshFloppy.setBounds(0,238,161,32);getFloppyFiles.setBounds(177,238,161,32);
+    putFloppyFile.setBounds(354,238,161,32);showFloppyFiles.setBounds(531,238,161,32);
+    floppyHelp.setBounds(0,276,692,38);
 }
 void D20Editor::showTools(unsigned operation){if(pickerActive)return;panel.releaseHeldButtons();settings->close();toolsDialog->show(operation);updateEditorSize();timerCallback();}
 void D20Editor::toolsFile(unsigned operation){

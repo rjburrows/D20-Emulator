@@ -1,45 +1,110 @@
-# Virtual floppy operation — 0.1.19 / 0.1.20
+# Virtual floppy operation
 
-Management now lives in the **Floppy** dialog; [FluxEngine](https://github.com/davidgiven/fluxengine) location is in **Config**.
-All new host controls use **floppy**. The original firmware LCD retains Roland's
-original wording, including “Disk” and “Insert Disk.”
+Open **Floppy** in the toolbar or right-click anywhere on the front-panel
+floppy tray and drive. Both menus
+offer the same commands in the same order, with the keyboard visible or
+collapsed. The front-panel status reflects what is mounted. It shows
+**No Floppy Inserted**, **Floppy Inserted : filename.img**, or
+**Floppy Inserted : drive:1 via capture.img** for a captured physical disk.
+The Floppy page shows operation progress and errors.
 
-## Workflow
+## Floppy commands
 
-1. Use **Specify FluxEngine Location…** if the CLI is not discovered. Select
-   its executable or installation folder. The separate GUI app is insufficient.
-   Discovery checks the saved selection, `~/fluxengine/fluxengine`, PATH and
-   common Homebrew locations. The choice is local to this computer.
-2. **Create Floppy…** creates a new native image at your chosen library location
-   using `fluxengine format -c rolandd20 -i <image>`. Existing files are never
-   overwritten. Use **Insert Floppy…** to mount the resulting `.img`.
-3. Use the original DATA TRANSFER panel's Save, Load, Delete and Format. The
-   original firmware owns the filesystem operations, dialogs and protection
-   checks. Native loading also needs the firmware's memory-protect confirmation.
-4. Completed native writes update the mounted external image while idle. With
-   FluxEngine available, `<image filename>.files/` contains ordinary native
-   `.111` All, `.222` Song, `.333` Sound and `.444` Rhythm files beside the image.
-   **Floppy Files…** also provides explicit getfile/export, putfile/import and
-   **Show native-file folder**.
-5. Edit native files externally, then use **Refresh Floppy** while idle. Added,
-   changed and deleted native files are applied to a temporary image with
-   FluxEngine CLI, then the refreshed image is mounted. Use uppercase names of
-   up to eight characters; invalid native names are reported rather than ignored.
-   Refresh also reloads an image edited through external FluxEngine commands.
-6. **Eject Floppy** leaves no media mounted. There is no dummy/default/fallback
-   image. The original absent-media error and Exit recovery remain available.
+| Command | Requires FluxEngine? | What it does |
+| --- | --- | --- |
+| **Create Floppy…** | No | Saves a blank, formatted D-20 `.img`. It works with an empty drive and leaves the drive empty. Existing files are protected from overwrite. |
+| **Insert Floppy…** | No | Mounts a D-20 `.img` you select. The emulator's ROMs must be loaded. Choose the image again to reload it after an external change. |
+| **Eject Floppy** | No | Unmounts the current image and leaves the drive empty. |
+| **Save Floppy As…** | No | Saves a copy of the mounted floppy to a new `.img` and links the mounted floppy to that new file. |
+| **Specify FluxEngine Location…** | Setup | Select a compatible CLI executable or its installation folder. The emulator validates support for the D-20 format before enabling native-file commands. |
+| **Refresh Floppy** | Yes | Rereads the linked image and applies additions, edits, renames and deletions from its `.img.files` folder. |
+| **Export native files…** | Yes | Copies individual files from the mounted image into a folder you choose. |
+| **Import native file…** | Yes | Puts one selected native file into the mounted, writable floppy. The mounted image updates immediately. Run Refresh only for later external edits. |
+| **Show native-file folder** | Yes | Opens the linked floppy's `.img.files` folder in Finder or File Explorer. This command changes no disk data. |
 
-The external format is FluxEngine's headerless decoded-sector D-20 `.img`:
-239,616 bytes, 78 tracks × one side × 12 sectors × 256 bytes, `rolandd20`
-profile. The companion folder is a view of native files, not a separate floppy
-format; its small synchronization index tracks safe updates. No FluxEngine
-code is copied or bundled. All CLI execution and image I/O run off the audio
-callback. Commands use argument arrays, without a shell, and bounded timeouts.
+Create, Insert and setup remain usable with an empty drive, subject to ROM
+availability for Insert. Eject, Save As and the native-file commands require a
+mounted floppy. The original D-20 **DATA TRANSFER** panel can Save, Load, Delete
+and Format a mounted floppy without FluxEngine. It follows the firmware's
+write-protection and confirmation rules.
 
-When the CLI is missing, Create Floppy and native-file tools are disabled with
-location help. Existing-image insertion, project snapshots, eject and image-only
-refresh remain available. Sound, DAW MIDI and SysEx do not depend on FluxEngine.
-Filesystem read-only images are exposed to the original firmware as protected.
+## Image and companion folder
+
+A `.img` is the virtual disk. The emulator creates the Roland D-20
+`rolandd20` format directly. It is a 239,616-byte headerless sector image with
+78 tracks, one side, and 12 sectors of 256 bytes per track. The blank image is
+tested byte for byte against a FluxEngine-formatted reference.
+
+With [FluxEngine](https://github.com/davidgiven/fluxengine) configured,
+inserting an image, saving it under a new name, or writing to a linked image
+can create or update its companion folder beside the image. For example,
+`My Floppy.img` has a companion named `My Floppy.img.files`. It exposes the
+individual `.111` All, `.222` Song, `.333` Sound and `.444` Rhythm files.
+Without the CLI, the emulator works with the `.img` alone. Any companion
+folder that was already on disk stays in place.
+
+Use **Refresh Floppy** to apply companion-folder edits as a batch. For example,
+deleting a song from the companion folder and choosing Refresh removes it
+from the image. Use **Import native file…** for a single file you want to put
+on the floppy. To move or rename the entire disk, move the `.img` and select
+its new location with **Insert Floppy**.
+
+## FluxEngine setup
+
+Use **Floppy → Specify FluxEngine Location…** to select the separately installed
+CLI. The emulator remembers an explicit selection as a chooser hint and
+validates it when selected. Until then the page displays **Native File
+Operations Disabled**. The right-click menu dims the affected commands and
+appends **(FluxEngine not configured)**. The FluxEngine GUI alone is insufficient.
+
+## Physical floppy through FluxEngine
+
+Use **Floppy → Specify FluxEngine Location…** to configure a compatible
+CLI, then choose **Use Physical Floppy drive:0** or **drive:1** in the Floppy
+page or the drive’s right-click **Floppy Drive** submenu. Select the
+drive number configured in FluxEngine and insert a readable native D-20 disk.
+The selector does not detect hardware or test either address. To verify the
+address beforehand, use FluxEngine directly. For example, list the contents of
+a native disk on drive 0 with:
+
+```sh
+fluxengine ls -c rolandd20 -f drive:0
+```
+
+Use `drive:1` for the other address. A successful listing confirms that
+FluxEngine can reach and read that disk. Verify physical writing separately in
+FluxEngine with a spare disk before using it on important media.
+The toolbar status identifies the physical drive once its disk is captured. Use the original D-20
+**DATA TRANSFER** controls to choose the disk operation. Selecting a physical
+drive parks the mounted virtual floppy. **Use Virtual Floppy** restores it.
+
+| DATA TRANSFER operation | Physical drive behavior |
+| --- | --- |
+| **Disk Load** | FluxEngine captures the selected disk. The firmware browses and loads the file from that capture. |
+| **Disk Save** | FluxEngine captures the disk before the firmware opens the save workflow. Confirm Save on the D-20. The firmware saves to a working image, which FluxEngine writes to the selected drive and reads back for verification. |
+| **Disk Delete** | FluxEngine captures the disk. Choose and confirm the deletion in the firmware. FluxEngine writes and verifies the updated image. |
+| **Disk Format** | FluxEngine captures the disk. Confirm Format on the D-20 and acknowledge the physical drive named by the emulator. FluxEngine writes and verifies the firmware-formatted image. |
+
+The temporary image carries decoded disk sectors between the firmware and
+FluxEngine. A physical read must report all 936 D-20 sectors as valid. A failed read leaves
+the firmware at disk selection. Before
+writing, the emulator rereads the selected disk and compares it with the
+original capture. A different image stops the write. Keep the disk inserted
+through verification. FluxEngine reads and writes run in the floppy worker.
+
+The D-20 LCD continues reporting firmware filesystem errors. Read, write and
+verification failures from the physical drive appear in the emulator's floppy
+status. If the drive reports write protection during a write, the status says
+**Physical floppy is write-protected**. The firmware's **Complete** message
+ends its work on the captured image. Wait for **Physical floppy write verified**
+to confirm the hardware operation. If the write fails, use **Save Recovery
+Image…** to save the working image as an independent `.img` before retrying.
+
+Physical mode is selected per instance for the current session. Loading a
+saved project never selects or writes to a physical drive by itself. Physical
+drive I/O uses FluxEngine's [D-20 read and write profile](https://github.com/davidgiven/fluxengine/blob/master/doc/disk-rolandd20.md).
+The automated tests use a drive fixture. Physical media acceptance requires
+a compatible controller and drive.
 
 ## Projects and concurrent instances
 
@@ -95,9 +160,6 @@ pre-existing `TESTSND.333` stays byte-identical, SHA256
 `23ffd70297d0c5b3045ae848860882b63353b43468c9c1b352b0d4cab93e6bb6`.
 It lists zero files after native Delete and Format.
 
-FluxEngine discovery lists a candidate without starting it. Select the executable
-or its installation folder in Config to enable native-file tools in that instance.
-
 Actual processor/CLI integration covers create/non-overwrite, put/get byte
 identity, native-folder edit/Refresh, embedded snapshot restoration without
 external overwrites, missing CLI behavior and concurrent shared-image saves.
@@ -116,9 +178,8 @@ D20_TEST_FLOPPY=/path/to/disposable.img D20_FLOPPY_TEST_MODE=load \
 For `D20ShellTest <firmware> <presets> [screenshot]`, set D20_TEST_FLUXENGINE to
 a CLI executable to enable real CLI integration checks.
 
-Physical drives, Greaseweazle/SCP and FluxEngine hardware exchange follow this
-virtual-floppy stage. MIDI-file-to-SysEx conversion remains parked. Hardware
-timing, damaged media and physical-drive acceptance are not claimed.
+MIDI-file-to-SysEx conversion remains parked. Hardware timing, damaged media
+and physical-drive acceptance are not claimed.
 
 ## Storage/controller boundary clarification (0.1.24)
 

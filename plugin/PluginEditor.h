@@ -21,10 +21,12 @@ private:
     void load();
     void sysexFile(bool save);
     void floppyFile(unsigned operation);
+    std::array<juce::TextButton*,9> floppyControls();
+    void showFloppyContextMenu(juce::Point<int> screenPosition);
     void showTools(unsigned operation);
     void toolsFile(unsigned operation);
     D20Processor& d20Processor;
-    juce::ComboBox zoom;
+    juce::ComboBox zoom, floppyDrive;
     juce::Label zoomLabel;
     juce::ToggleButton showKeyboard{"Show keyboard and bender"};
     juce::TextButton firmware{"Firmware ROM folder"}, presets{"Presets/Reverb ROM folder"}, boot{"Cold boot"}, warm{"Warm boot"};
@@ -37,7 +39,7 @@ private:
     juce::TextButton locateFlux{"Specify FluxEngine Location..."},createFloppy{"Create Floppy..."},insertFloppy{"Insert Floppy..."},ejectFloppy{"Eject Floppy"},refreshFloppy{"Refresh Floppy"},saveFloppy{"Save Floppy As..."};
     juce::TextButton configMenu{"Config"},sysexMenu{"SysEx"},floppyMenu{"Floppy"},toolsMenu{"Tools"};
     juce::TextButton getFloppyFiles{"Export native files..."},putFloppyFile{"Import native file..."},showFloppyFiles{"Show native-file folder"};
-    std::array<juce::Label,7> sectionLabels;
+    std::array<juce::Label,8> sectionLabels;
     juce::Label configPaths,fluxStatus,diagnostics,sysexHelp,captureStatus,floppyDetails,floppyHelp;
     std::unique_ptr<SettingsOverlay> settings;
     std::unique_ptr<ToolsOverlay> toolsDialog;

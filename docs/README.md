@@ -17,7 +17,7 @@ Start with [First sound in the project README](../README.md#first-sound).
 - [Bidirectional SysEx and MIDI OUT (0.1.18)](sysex-midi.md)
 - [Incoming SysEx playback — 0.1.36](sysex-input.md)
 - [Sequencer, rhythm and transport (0.1.14)](sequencer-transport.md)
-- [Virtual floppy operation — 0.1.19 / 0.1.20](virtual-floppy-plan.md)
+- [Virtual floppy operation and FluxEngine requirements](virtual-floppy-plan.md)
 - [Tools exports (0.1.33)](tools.md)
 - [D-110 export: hardware target and validation](d110-export.md)
 - [D-20 Performance to D-110 Patch export (0.1.29)](performance-export.md)

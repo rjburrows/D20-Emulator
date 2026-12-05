@@ -27,7 +27,7 @@ public:
         std::string status = "Select firmware and preset ROM folders";
         SoundRenderer::VoiceDiagnostics voices;
         std::string floppyMessage,romLoadError,romDefaultsMessage;
-        bool romLoading=false, restoringState=false;
+        bool romLoading=false, restoringState=false, physicalFloppyWrite=false;
         // A value of zero means a previous state exists without a save timestamp.
         std::optional<std::int64_t> previousStateTime;
         std::string previousStateFile;
@@ -55,7 +55,7 @@ public:
     bool setMasterVolume(unsigned value);
     bool insertFloppy(const FloppyState&, const FloppyState* expected = nullptr,
                       std::future<std::string>* completion = nullptr);
-    bool ejectFloppy();
+    bool ejectFloppy(std::future<std::string>* completion = nullptr);
     void setFloppyWriter(std::function<void(const FloppyState&)>);
 
     bool importSysex(std::shared_ptr<const std::vector<Byte>>,bool filePacing=true);
@@ -84,7 +84,7 @@ public:
 private:
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
     struct Command { Action action; std::shared_ptr<const Firmware> firmware; std::shared_ptr<const SessionState> saved; unsigned first=0,second=0; std::shared_ptr<const std::vector<Byte>> midi; std::uint64_t romEpoch=0; std::shared_ptr<std::promise<std::shared_ptr<const ToolsMemory>>> snapshot; std::optional<PanelBinding> panelRelease; std::optional<FloppyState> expectedFloppy; std::shared_ptr<std::promise<std::string>> floppyCompletion; };
-    bool input(Action,unsigned,unsigned,const PanelBinding* release=nullptr);
+    bool input(Action,unsigned,unsigned,const PanelBinding* release=nullptr, std::future<std::string>* completion=nullptr);
     void work();
     // Returns true when a transactional relink has already booted the new machine.
     bool applyLifecycleCommand(const Command&,std::unique_ptr<Machine>&,std::unique_ptr<SoundRenderer>&,
