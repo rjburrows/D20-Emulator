@@ -2,8 +2,8 @@
 
 ![D-20 Emulator standalone app with the front panel, LCD and keyboard visible](docs/images/d20-standalone.png)
 
-An independent, firmware-driven Roland D-20 emulator. **Version 0.1.52 is an
-experimental preview**, with Standalone and VST3 builds for macOS/Windows and
+An independent, firmware-driven Roland D-20 emulator. **Version 0.1.53 is an
+experimental test build** from the [0.1.53 test branch](https://github.com/rjburrows/D20-Emulator/tree/build/d20-0.1.53-floppy), with Standalone and VST3 builds for macOS/Windows and
 an AU build for macOS. The original firmware drives the panel, sound selection,
 MIDI handling and sequencer. The adapter connects it to LA synthesis, optional
 BOSS reverb and modern audio hosts. This preview is intended for personal
@@ -33,10 +33,19 @@ robust code deployment and secure and reliable operations.  I did not write ever
 by hand myself, but I have taken every care possible in its build and operational testing.
 That said - nothing is perfect. So as you find issues - please log issues with the error and steps to reproduce.
 
+### Origins and thanks
 
+This project grew out of a [VCFed forum discussion about decoding the
+mysterious Roland D-20 floppy format](https://forum.vcfed.org/index.php?threads/roland-d-20-decoding-the-mysterious-floppy-format.1243226/).
 
+Special thanks to [David Given](https://github.com/davidgiven) and
+[FluxEngine](https://github.com/davidgiven/fluxengine), which makes it possible
+to read and write data on D-20 floppy disks.
 
-
+And a heartfelt thanks and eternal gratitude to
+[trondl909](https://github.com/trondl909) for keeping the project alive when
+it felt like I might be the only person in the world who still cared about the
+mysterious ways of the D-20.
 
 ## First sound
 

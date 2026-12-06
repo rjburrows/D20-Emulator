@@ -1,11 +1,11 @@
 # Development plan
 
-**Current release: 0.1.38, experimental preview.** This document retains chronological checkpoints;
+**Current build: 0.1.53, experimental preview.** This document retains chronological checkpoints;
 older “pending” statements apply to their named versions. Current contracts,
 review findings and memory/function cross-references are in
 [the validation audit](validation-audit.md). AU on macOS is also a release target.
 
-## Current status before public release
+## Current status
 
 The runtime implements audio, local keys/panel, MIDI/SysEx, native sequencer
 operations, virtual floppy management, state restoration and Tools exports.
@@ -17,13 +17,13 @@ public tests. Current entry points are [installation](installation.md),
 The milestone table below describes the original acceptance goals, not a claim
 that all have passed. M0/M1 boot viability is evidenced; M2–M4 have substantial
 implementation and automated checks but retain physical/host acceptance gaps.
-M5 packaging is implemented; native Windows, clean-install, Intel/older-macOS,
-VST3 validator and physical MIDI/disk exchange acceptance remain open. The
-0.1.25 coverage figures remain historical. A fresh public-only 0.1.37 run
-measures 74.66% lines / 62.91% branches; there is no fresh combined-ROM figure.
+M5 has verified hosted macOS universal and Windows x64 installer builds.
+I confirmed installation and launch on Windows with the public preview.
+Intel execution, older macOS installations, VST3 validator checks and physical
+MIDI and disk exchange remain separate acceptance checks. The 0.1.25 coverage
+figures are historical. The public-only 0.1.37 run measured 74.66% line coverage
+and 62.91% branch coverage.
 
-Before publishing binaries as supported releases, complete the first hosted
-Windows build, clean-machine install/upgrade/uninstall and target-host checks.
 The 0.1.37 review confirmed stock JUCE assembled SysEx before the adapter's bounds
 and did not forward partial progress. Version 0.1.38 corrects that layer using
 fixed storage, streaming translation and a checked private JUCE source build.
@@ -224,7 +224,7 @@ The native macOS diagnostic has separate boot-trace and firmware-LCD windows,
 Boot / Reset, LCD replay, live PCs, bank, instruction totals, and serial counts.
 The LCD renders the captured 32 display bytes and all 64 uploaded glyph bytes.
 Explicit log foreground/background colours keep the log readable in dark and
-light macOS appearances. The user confirmed both windows run on their desktop.
+light macOS appearances. I verified that both windows run on my desktop.
 A portable HTML recording also provides replay, a scrubber, and an LCD pop-out.
 Native GUI launch from the automated execution environment is restricted;
 compilation and headless integration checks remain available.
@@ -548,7 +548,7 @@ until the installed component is validated. See [Logic installation](juce-shell.
 
 ## M2a persistence checkpoint (0.1.1)
 
-The user confirmed the AU opens in Logic and the original firmware boots to
+I verified that the AU opens in Logic and the original firmware boots to
 Part1/AcouPiano1. Implemented versioned host session state for ROM folder
 references and all 32 KiB of battery RAM, including retained tones and mode.
 The worker loads/hash-checks ROMs and boots original firmware with imported
@@ -562,8 +562,7 @@ Core/worker and JUCE tests cover imports, serialization, corruption rejection,
 worker I/O ownership, two independently restored modes, edited tone retention,
 missing-ROM preservation and recovery. All three formats use the same codec.
 See [state format, limits and Logic acceptance](session-persistence.md).
-The user confirmed that the updated AU restores Performance mode in Logic
-after the requested project save/reopen test. This passes the single-instance
+I verified that the updated AU restores Performance mode in Logic after saving and reopening a project. This passes the single-instance
 Logic persistence checkpoint. Two-instance Logic restoration and Bitwig
 scanning/restoration remain host acceptance items. Next implement
 sample-clock/event transport for audio and MIDI integration.
@@ -578,7 +577,7 @@ Original firmware changes the selected tone in response to Program Change
 and consumes note on/off, producing voice-register writes. Additional voice
 registers are captured as latches; no audio renderer is connected yet.
 
-Added the requested complete schematic panel with its button groups, LCD,
+I added the complete schematic panel with its button groups, LCD,
 knobs, disk, bender and 61 keys. Only verified Multi/Perf is active/clickable;
 unwired physical controls remain visible and disabled. Diagnostic utilities
 stay outside the hardware depiction. Tests cover the button inventory and
@@ -602,7 +601,7 @@ scan/restore remains unverified.
 
 ## Front panel hardware finish (0.1.3)
 
-The user confirmed the 0.1.2 update works, then requested a more realistic
+I verified 0.1.2 and chose a more realistic
 console. Reworked native painting with matte surface grain, physical button
 wells/bevels, ribbed knobs, a recessed drive/LCD window, chassis edges/screws,
 and sculpted keys/bender. Green lens indicators retain the connected-control
@@ -640,7 +639,7 @@ user/hardware acceptance checks.
 
 ## Panel control and LED integration checkpoint (0.1.6)
 
-The user accepted 0.1.5 audio in Logic. The next increment connects 31
+I tested 0.1.5 audio in Logic. The next increment connects 31
 physical switch positions and the Value ADC, preserving the original edit,
 Compare and protected Write paths. It also replaces capability-marker lamps
 with C-board output capture, checks the original Panel Board schematic's
@@ -731,8 +730,7 @@ in Logic.
 
 ## Rhythm and uniform panel checkpoint (0.1.8)
 
-The user reported that 0.1.7 looks good. Implemented the next rhythm increment
-and the requested uniform button sizing in the same build. All 39 physical
+After reviewing 0.1.7, I chose uniform button sizing for the next rhythm build. All 39 physical
 caps are 50 x 24; Upper/Lower are centered between Value and Display. Rhythm
 is the 32nd enabled switch. No unwired transport/keyboard control was enabled.
 
@@ -757,8 +755,7 @@ was inspected. No Logic acceptance of 0.1.8 is claimed yet.
 
 ## Panel silkscreen and alignment checkpoint (0.1.9)
 
-User accepted channel-10 playback in 0.1.8. Compared transport combinations
-against the supplied original photo and Owner's Manual Volume 1 pp.23/28:
+I checked channel-10 playback in 0.1.8 and verified the transport combinations against the original Roland D-20 and Owner's Manual Volume 1, pp. 23 and 28.
 Stop + Start is Reset Start; Tempo + Start is Metronome. Added their paired
 brackets/legends and tooltips, retaining disabled transport. Moved all physical
 button legends centrally above blank caps. Upper/Lower align with upper
@@ -778,7 +775,7 @@ No Logic acceptance of 0.1.9 is claimed yet.
 
 ## Close-up panel reference correction (0.1.10)
 
-Compared the editor against the user's supplied close-up. Corrected function
+I compared the editor with the original Roland D-20 front panel. Corrected function
 legends and printed red/blue ink, restored Rhythm/Bank and Synth/Number row
 alignment, boxed lower digits, partial markers/rules, TRACK/RHYTHM secondary
 legends and the section bracket. Kept uniform caps, centered above-cap
@@ -827,7 +824,7 @@ correct reverb values on warm restore. Worker-timed parameter events and
 initial/restart snapshots preserve the existing audio ownership model.
 
 Service Notes IC33 identifies a separate R15179879 / HN623257PZ20 program.
-The user located it in Desktop/D20SourceMaterial/D10roms; the 32 KB dump
+I located a 32 KB dump of the original Roland reverb ROM. The dump
 matches known SHA-1/MD5 and its SHA-256 is now the production loader check.
 The loader searches the selected preset folder then its sibling D10roms,
 without changing external files. Missing optional ROM retains dry audio;
@@ -1076,7 +1073,7 @@ Logic hang fixed. See interface-and-rom-loading.md for local acceptance steps.
 | Panel cleanup, red floppy activity LED, shared ROM locations | 0.1.21 implementation; verification below. |
 | Song, user-pattern and rhythm-chain persistence round trips | **Next.** Verify native All/Song save/reload and subsequent DAW restoration workflow. |
 | Physical floppy / FluxEngine hardware and SCP exchange | **After persistence checks.** Preserve native firmware operations and use external CLI for physical exchange. |
-| Standard MIDI file to .syx conversion | Parked as previously requested. |
+| Standard MIDI file to .syx conversion | I deferred this conversion. |
 | D20Tools in a new Tools drop-down | **0.1.22 implementation.** Reports and BETA Song/pattern MIDI export from files, mounted floppy and owner-thread current-instance snapshots; automated validation below. In-DAW acceptance deferred by user. See [Tools](tools.md). |
 
 ## Cleanup and shared ROM-location defaults (0.1.21)
@@ -1103,8 +1100,7 @@ Actual processor checks cover automatic defaults, explicit project precedence,
 retained independent RAM, non-invasive default changes, missing-default seeding,
 bad-config recovery and non-fatal settings write failure. Existing eight-instance,
 SysEx, audio and floppy integration checks also pass. Panel inspection confirms
-the requested legend change; AU/VST3/Standalone packages are prepared for the
-user's continued validation.
+the revised legend. AU, VST3 and Standalone packages were prepared for further testing.
 
 ## External MIDI output regression — 2026-11-14
 
@@ -1135,7 +1131,7 @@ B4DB allocator tail. Unknown fields/routing remain explicit BETA limits rather
 than guessed defaults. Reports include known raw/decoded fields and separate
 retained/temporary/effective state. See [Tools operation and validation](tools.md).
 
-In-DAW checks are deferred as requested. The existing persistence round-trip
+I deferred the in-DAW checks. The existing persistence round-trip
 acceptance and physical floppy milestones retain their separate status. Later
 Tools slices remain search, conversion, D-110 export and selected-record loading.
 
@@ -1244,7 +1240,7 @@ Remaining branches and fidelity/DAW limits stay explicit in the coverage report.
 
 ## Incoming MIDI keyboard feedback and compact view (0.1.26)
 
-Implement the requested tactical first step only: observe validated host MIDI
+I chose to start by observing validated host MIDI
 input in the existing processor callback and paint depressed/highlighted keys.
 The existing 61-key bed maps MIDI 36–96 (C2–C7, with octave numbering dependent
 on the host). Aggregate all 16 channels, retaining per-channel key-down bits so
@@ -1409,8 +1405,7 @@ page renders were inspected. The working AU is build/D20Emulator.component.
 ## Export information (0.1.30)
 
 Label MIDI rhythm-only controls Rhythm gate and Rhythm channel, with tooltips
-explaining that melodic lengths/channels retain existing behavior. The user
-confirmed Song export works in Logic with 0.1.29.
+explaining that melodic lengths/channels retain existing behavior. I verified Song export in Logic with 0.1.29.
 
 Replace the single result preview with bounded, timestamped activity history.
 Publish progress independently of completion, keep source summaries concise,
@@ -1528,8 +1523,7 @@ The D-110 probe also accepts a standalone 360-byte Rhythm-only .syx file.
 
 ## Saved Rhythm Setup workflow retained
 
-User clarified that the C4=i55 edit was temporary and had not been committed
-using Write, and explicitly requested the original saved-memory behavior.
+I confirmed the C4=i55 edit was temporary and chose to retain the original D-20 behavior. The instrument commits the edit through Write.
 Revert the uncommitted 0.1.35 active-map export proposal. Version 0.1.34 remains
 the working release: Rhythm Setup export reads saved area 09; original native
 Write commits each key. Document the C4=105/r42 export and the native-ROM
@@ -1638,3 +1632,87 @@ selects native test binaries rather than Python. The shared workflow validates
 main and pull requests as well as manual runs. Do not treat the measured
 0.1.37 percentages as new 0.1.38 coverage. Local completion is requested before
 creating a remote; no repository is published by this work.
+
+## Front-panel holds (0.1.39–0.1.41)
+
+- **0.1.39** restricted Ctrl/Cmd-click to Stop and Tempo, with one highlighted
+  hold at a time. Ordinary caps continued to send taps.
+- **0.1.40** added Enter as a hold for Enter + Sequencer to start ROM Play.
+- **0.1.41** automatically released the held cap after the matching second
+  button completed the gesture. The worker and firmware scanner synchronize
+  the release for Reset Start, metronome and ROM Play.
+
+See [sequencer transport](sequencer-transport.md) for the button combinations.
+
+## Runtime and file handling (0.1.42–0.1.45)
+
+- **0.1.42** reduced MIDI buffer and ROM loading work, tightened audio worker
+  timing and publication, made ROM relinking transactional, and restricted the
+  session XML structure before decoding. It also added input fuzz coverage and
+  improved FluxEngine location and floppy handling.
+- **0.1.43** hardened bounded reads and native-file index parsing, staged
+  companion-folder updates with rollback, and refined startup audio underrun
+  accounting.
+- **0.1.44** reduced idle audio-worker wakeups, simplified MIDI transport
+  counters, improved ROM picker diagnostics and passed the live sequencer tempo
+  through to Tools export. Floppy replacement and rollback were tightened.
+- **0.1.45** added a linked-image hash baseline so floppy saves and refreshes
+  preserve concurrent external edits. It also improved queued save isolation
+  and collision handling for Tools export folders.
+
+## ROM discovery and Logic routing (0.1.46)
+
+Required and optional ROMs can have different filenames when their contents
+match the expected hashes and sizes. The installation guide lists the original
+names. The front-panel version remains visible with the keyboard expanded or
+collapsed. The [SysEx guide](sysex-input.md#logic-pro-au-playback-through-iac)
+documents playback through a dedicated Logic external MIDI track, an IAC bus,
+and the emulator's direct SysEx input.
+
+## Saved-state reporting and runtime follow-up (0.1.47–0.1.51)
+
+- **0.1.47** gave saved-state restore precedence over automatic ROM startup and
+  added save-time reporting, including a fallback for older standalone settings.
+- **0.1.48** reported the filename for manually loaded standalone states.
+- **0.1.49** put the audio status first, followed by **Loaded Previous state**.
+- **0.1.50** separated audio availability from message text, reworked firmware
+  lamp handling for idle transport, and guarded native import against a change
+  to the mounted floppy while the operation was underway.
+- **0.1.51** waited for confirmed floppy insertion, handled cancellation
+  during a session change, and kept the idle clock alive across slow rhythm
+  lamp pulses and ROM Play.
+
+## Public source and both installer platforms (0.1.52)
+
+I published the experimental preview under [rjburrows/D20-Emulator](https://github.com/rjburrows/D20-Emulator).
+MIDI Vintage is the plug-in manufacturer label. The README includes a
+standalone screenshot, credits the original Roland hardware and documents
+ownership, licenses and the ROMs users supply. The rendered audio queue moved
+off the worker stack. Windows build fixes covered JUCE source preparation,
+the MSVC opcode generator and product-version checks. GitHub Actions produced
+both installer formats and manual ZIPs. I confirmed the Windows installer
+and application worked.
+
+## Floppy menus and physical drive support (0.1.53)
+
+- **Create Floppy** works with an empty drive. It writes a formatted D-20
+  image that can be mounted separately with **Insert Floppy**.
+- FluxEngine setup moved to **Floppy**. The emulator uses an explicitly
+  configured CLI for native-file operations, and the relevant menu commands
+  show when it is unconfigured.
+- The toolbar menu and full floppy-tray context menu offer the same floppy
+  commands with the keyboard expanded or collapsed. The front-panel status
+  shows the mounted filename, clears on eject and identifies the drive and
+  temporary capture when physical media is mounted.
+- A per-instance selector switches between virtual media and physical
+  `drive:0` or `drive:1`. The original D-20 **DATA TRANSFER** controls run
+  Load, Save, Delete and Format through FluxEngine in physical mode.
+  Writes are read back for verification, and a failed write can leave a
+  recovery image available to save.
+
+The macOS and Windows automated suites and both installer builds passed.
+ROM-backed checks covered virtual floppy operations using FluxEngine and
+physical operations using a simulated drive. The ROM-backed audio test also
+verified MIDI CC64 sustain. The [floppy guide](virtual-floppy-plan.md) covers
+setup, status messages and recovery. See the
+[0.1.53 installer build](https://github.com/rjburrows/D20-Emulator/actions/runs/47499201297).

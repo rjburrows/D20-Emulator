@@ -1,4 +1,4 @@
-# Session persistence — version 1, current through 0.1.24
+# Session persistence — version 1
 
 Host state contains firmware/preset folder paths, all 32 KiB of A/B battery RAM,
 master-volume position, and an optional mounted floppy snapshot with remembered
@@ -12,6 +12,14 @@ before saving a DAW project. After restoration, native Load recovers it from the
 embedded image. A/B pattern records present in battery RAM are retained, but
 this does not serialize the complete C-board recording/editing state. Full
 Song/user-pattern/rhythm-chain round-trip acceptance remains separate.
+
+## Saving and startup defaults
+
+Standalone provides manual state-file save, load and reset through its window
+menu and normally reopens its last saved session. AU and VST3 save and recall
+their instance state through the DAW project. Fresh instances use remembered
+ROM locations and firmware defaults. A Logic project template can carry a
+preconfigured instance.
 
 ## Ownership and callbacks
 

@@ -79,7 +79,7 @@ saves ROM folder references and battery RAM with the host project. Restoring
 reloads validated external ROMs on the worker and performs a retained-RAM boot;
 CPU clocks, active notes, sequencer position and virtual media are not saved.
 See [Session persistence](session-persistence.md) for the contract and recovery.
-The user confirmed that Logic restores Performance mode after project
+I verified that Logic restores Performance mode after project
 save/reopen. Two-instance Logic restoration remains to verify.
 
 ## Validation and remaining acceptance
@@ -123,8 +123,8 @@ in `Standalone/` and `VST3/`. Open the Standalone app and select the firmware
 and preset folders to start a boot; no environment-specific paths are
 compiled in. Builds are not installed automatically.
 
-The user confirmed the AU opens in Logic and boots to Part1 with its editor.
-The user confirmed Performance mode restoration in Logic with version 0.1.1.
+I verified that the AU opens in Logic and boots to Part1 with its editor.
+I verified Performance mode restoration in Logic with version 0.1.1.
 Next verify two-instance restoration in Logic and scan/open two instances in Bitwig. Sample-clock/event transport and audio/MIDI integration
 remain separate work. The app pauses between commands; state callbacks use
 the latest completed command's battery RAM (or an accepted pending restore).

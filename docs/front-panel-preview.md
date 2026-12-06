@@ -14,7 +14,7 @@ software controls; this is not a photographic or dimensionally exact replica.
 
 References: Roland D-20 Owner's Manual, Panel Description and Specifications
 ([official PDF](https://cdn.roland.com/assets/media/pdf/D-20_OM.pdf)), and the
-user's Service Notes cover/control illustration. No reference photographs or
+Roland D-20 Service Notes panel illustration. No reference photographs or
 manual scan bytes are bundled in the plugin.
 
 All 39 represented physical buttons are real UI components. Only Multi/Perf
@@ -42,8 +42,7 @@ with firmware-handled tests. Their visibility is not a claim of implementation.
 
 ## Hardware finish (0.1.3)
 
-The user confirmed the 0.1.2 update works and requested a more realistic
-console. The native renderer now adds a fixed fine-grain matte surface,
+After checking 0.1.2, I chose to bring the console finish closer to the original D-20. The native renderer now adds a fixed fine-grain matte surface,
 chassis edge lighting/screw heads, molded button wells and beveled caps,
 ribbed rotary knobs, a recessed floppy drive, layered LCD bezel/backlight/
 glass, a modeled bender, and ivory/black key gradients with contact shadows.
@@ -59,20 +58,19 @@ real-ROM click, MIDI timing and state tests pass; an offscreen render of the
 actual editor was visually reviewed for contrast and layout.
 
 
-## Photo-based layout (0.1.4)
+## Original hardware layout (0.1.4)
 
-The panel now follows the user's D-20 reference photo more closely. Volume
+I aligned the panel more closely with the original Roland D-20 layout. Volume
 and Value use vertical slider drawings; the raised, ribbed disk-drive housing
 and bender occupy the left side. Transport sits below the sliders, with the
 LCD and navigation group beside them. The mode/section column precedes the
 function row, Bank row and Number row. The LCD remains deliberately larger
 than the hardware for readability, and the keyboard is taller.
 
-At the user's request, the printed partial-structure/reverb/envelope diagram
-is omitted. Its space goes to wider function and bank/number buttons. No
+I used the space occupied by the original D-20’s partial-structure, reverb and envelope diagram for wider function, bank and number buttons. No
 photo, scan or generated artwork is bundled; the interface is drawn natively
 with JUCE. Bank/number identities remain available through component names,
-with numbers printed above their caps as on the reference.
+with numbers printed above their caps as on the original hardware.
 
 This is a visual update only: all 39 physical buttons remain represented,
 only Multi/Perf is connected, and the sliders and keyboard are decorative.
@@ -83,7 +81,7 @@ Validation: all four CTest suites passed; the real-ROM JUCE shell test
 confirmed 39 buttons with only Multi/Perf enabled, both toggle directions,
 state restoration, MIDI transport and an actual editor render. AU, VST3 and
 Standalone 0.1.4 bundles built and passed strict signature verification.
-Logic appearance/input still needs the user's in-host check after copying
+Logic appearance/input still needs an in-host check after copying
 the new AU.
 
 ## Firmware controls and service-note LEDs (0.1.6)
@@ -97,7 +95,7 @@ Data Transfer, Rhythm and Sequencer switches remain unavailable.
 
 The reference is the original **D-20 Service Notes, PDF page 20, Panel Board
 76197090 00**, not inferred LED colors from the photograph. The blue
-**Sequencer button cap** follows the user's photograph; its LED is red.
+**Sequencer button cap** matches the original D-20 control; its LED is red.
 
 | Indicator | Schematic reference | Specified color | LED select / data |
 | --- | --- | --- | --- |
@@ -150,8 +148,7 @@ bytes or photograph assets are included in the build.
 
 ## Uniform physical buttons (0.1.8)
 
-At the user's request, all 39 physical button components now measure exactly
-50 x 24, matching the existing Bank/Number caps. Upper/Lower are centered
+I standardized all 39 button components at 50 × 24 to match the Bank and Number caps. Upper/Lower are centered
 between the Value and Display columns, at the same vertical center. Function,
 Bank and Number rows align on a shared column spacing; Internal/Card and A/B
 have full-width caps. Transport moves left beneath the logo/sliders to fit
@@ -168,7 +165,7 @@ JUCE integration checks every physical button's common dimensions.
 
 ## Centered silkscreen and transport combinations (0.1.9)
 
-The user confirmed 0.1.8 rhythm playback on channel 10. Button names now use
+I verified channel-10 rhythm playback in 0.1.8. Button names now use
 centered silkscreen legends above blank caps, including function names,
 Internal/Card, A/B, Bank/Number digits and navigation. Upper/Lower share the
 upper Value/Display row. The lower navigation row has extra vertical spacing
@@ -193,9 +190,9 @@ Partial Select/Mute group legends remain below Number buttons as on the
 hardware. Diagnostic utilities outside the physical panel keep their own
 layout. This release changes presentation only.
 
-## Close-up reference correction (0.1.10)
+## Original hardware legends (0.1.10)
 
-The user's newer close-up is authoritative for the pictured legends. The
+I checked the printed legends against the original Roland D-20 front panel. The
 function row reads EXIT, EDIT, TUNE/FUNCTION, MIDI, COMPARE, WRITE, DATA
 TRANSFER, ENTER. Removed the earlier Floppy/Tone/Card prefixes. WRITE and
 DATA TRANSFER use muted red printed ink; SEQUENCER uses blue ink and retains
@@ -205,15 +202,14 @@ Rhythm, Internal/Card and Bank now share a horizontal row. Synth, A/B and
 Number share the next row. Added the outlined secondary 1–8 row, P1–P4
 markers, partial-select/mute rules, the blue TRACK arrow beneath Synth,
 boxed RHYTHM beneath A/B, and the left section bracket. BANK and NUMBER sit
-in gaps in their respective rules. A/B now matches the photo's compact label;
+in gaps in their respective rules. A/B now matches the original hardware's compact label;
 the mode legend includes the missing TIMBRAL word.
 
-Retained the user's explicit software adaptations: uniform 50 x 24 caps,
+I kept the software adaptations, including uniform 50 × 24 caps,
 centered legends above them, upper-row alignment of Lower/Upper/Value/Display,
 and the enlarged LCD. Multi Timbral and Performance remain together above
 the mode cap with their separate red indicators; this intentionally differs
-from the photograph's above/below placement to retain the requested
-above-cap legends. The decorative key bed is shortened slightly to fit the
+from the original hardware’s above/below placement so both legends remain above the cap. The decorative key bed is shortened slightly to fit the
 restored lower markings. No input, audio, LED circuit mapping or persistence
 behavior changes.
 

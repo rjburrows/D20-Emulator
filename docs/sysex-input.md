@@ -33,6 +33,15 @@ device byte to the original MIDI Exclu Unit# setting. **Config → Copy diagnost
 includes counters and persistent error text. UART delivery is not firmware
 acceptance or proof that data was saved.
 
+## Background transfers
+
+You can change foreground windows or close the plug-in editor during a transfer.
+A queued file import or direct-port transfer continues while the instance stays
+loaded. Keep the sending track or device running until it finishes sending.
+For MIDI sent through the host, incoming data depends on continued host delivery.
+Resetting or removing the instance interrupts the transfer. Changing the direct
+input port during a transfer also interrupts it.
+
 ## Logic Pro AU playback through IAC
 
 A hardware synth receives SysEx from a MIDI output port. For the D-20 AU,

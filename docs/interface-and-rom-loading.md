@@ -5,10 +5,10 @@ LCD. Floppy status remains visible; detailed controls live in modal pages:
 
 | Menu | Contents |
 | --- | --- |
-| Config | Firmware/preset folders and selected paths; [FluxEngine](https://github.com/davidgiven/fluxengine) CLI location/status; cold/warm boot; Cancel ROM load; diagnostics and Copy diagnostics |
+| Config | Firmware/preset folders and selected paths; cold/warm boot; Cancel ROM load; diagnostics and Copy diagnostics |
 | SysEx | Direct input/output ports; .syx load/save; capture clearing and byte/import counts; original firmware receive guidance |
 | Tools | Inspect/report and BETA Song/pattern MIDI export from files, mounted floppy or current instance; see [Tools](tools.md) |
-| Floppy | Mounted image/path/protection/snapshot status; Create/Insert/Eject/Refresh/Save As; native-file export/import and folder access |
+| Floppy | Mounted image/path/protection/snapshot status; Create/Insert/Eject/Refresh/Save As; native-file export/import and folder access; [FluxEngine](https://github.com/davidgiven/fluxengine) CLI location/status |
 
 Pages can be switched inside the dialog. Close or Escape dismisses it without
 resetting the machine. They use editor-owned JUCE components and asynchronous

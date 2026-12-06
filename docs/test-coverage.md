@@ -173,7 +173,7 @@ thread/allocation failures and final output-publication failures. Some guarded
 factory-pointer failures cannot be reached through the accepted fixed ROM hash.
 Guards were not removed or excluded merely to reach 100%.
 
-In-DAW checks remain deferred as requested. Further GUI/platform/hardware work
+I deferred the in-DAW checks for this run. Further GUI/platform/hardware work
 must be reported separately; the higher combined percentage is not unit-only
 coverage and is not a claim that all native hardware behavior is proven.
 

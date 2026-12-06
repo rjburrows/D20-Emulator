@@ -1,5 +1,8 @@
 # Development history through 0.1.37
 
+See the [development plan and release checkpoints](development-plan.md) for the
+chronological record through 0.1.53.
+
 This is an archived set of bring-up and release checkpoints. Statements such as
 “audio remains silent” describe the named earlier version, not the current app.
 Start with the [current overview](../README.md), [installation](installation.md)
@@ -192,7 +195,7 @@ a separate LCD window. Recreate it after a new capture. It does not run the
 emulator. Native UI smoke mode accepts `--repo PATH --smoke-test CAPTURE`
 and writes window status and view images under `build/`; it requires a macOS
 GUI session. The native app compiles here; interactive launch was blocked by
-this execution environment. The user confirmed both windows run on their desktop.
+this execution environment. I verified that both windows run on my desktop.
 
 Current linked-ROM result: a healthy-battery cold boot reaches
 **Part1 / AcouPiano1** by about **2.14 seconds**, with no battery warning.
@@ -284,7 +287,7 @@ and warm/cold reset through the same adapter used by the plugin sources.
 Session persistence saves ROM references and the 32 KiB battery RAM with the
 host project, then restores via an original-firmware warm boot. Missing ROMs
 retain the saved RAM for relinking; corrupt/unsupported state is rejected.
-See [session persistence](../docs/session-persistence.md). The user has confirmed
+See [session persistence](../docs/session-persistence.md). I verified
 the AU editor, firmware boot and Performance mode restoration after project
 save/reopen in Logic.
 

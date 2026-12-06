@@ -1,7 +1,7 @@
 # D-20 reverb integration (0.1.13)
 
 The firmware controls and optional BOSS program-ROM path are connected. The
-R15179879 image found in the user's local D10roms folder matches the known
+R15179879 dump of the original Roland reverb program ROM matches the known
 32 KB part and passes the original-program tests below. Eight distinct
 program responses, time/level changes, post-impulse tails, send routing and
 host restart clearing are verified. Physical D-20 sound/mix comparison and
