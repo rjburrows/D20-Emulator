@@ -1,4 +1,6 @@
-# Roland D-20 emulator
+## Roland D-20 emulator
+
+![D-20 Emulator standalone app with the front panel, LCD and keyboard visible](docs/images/d20-standalone.png)
 
 An independent, firmware-driven Roland D-20 emulator. **Version 0.1.52 is an
 experimental preview**, with Standalone and VST3 builds for macOS/Windows and
@@ -8,11 +10,8 @@ BOSS reverb and modern audio hosts. This preview is intended for personal
 exploration and demonstration. The project has no affiliation
 with, endorsement from, or sponsorship by Roland Corporation.
 
-Credit for the original Roland D-20 instrument, firmware, factory sound data,
-and documentation belongs to Roland Corporation and the respective rights
-holders. Roland, D-20, and BOSS identify the original equipment and technology.
-The emulator's source code and third-party components have separate authors
-and licenses. See [copyright and licenses](docs/licensing.md).
+**_I currently own (and have owned) multiple Roland D-20 hardware synthesizers, 
+so this is my love letter to my first and favorite synth._**
 
 **No Roland ROM images, factory sound dumps, or original manuals are supplied
 or downloaded.** You supply the supported
@@ -20,7 +19,24 @@ A/B 1.12, C 1.11, preset and PCM dumps. The optional BOSS program ROM enables
 reverb. The emulator identifies ROMs by size and SHA-256. See the original
 filenames, hashes, and setup in [installation](docs/installation.md#required-roms).
 
-![D-20 Emulator standalone app with the front panel, LCD and keyboard visible](docs/images/d20-standalone.png)
+**Credit for the original Roland D-20 instrument, firmware, factory sound data,
+and documentation belongs to Roland Corporation and the respective rights
+holders. Roland, D-20, and BOSS identify the original equipment and technology.
+The emulator's source code and third-party components have separate authors
+and licenses. See [copyright and licenses](docs/licensing.md).**
+
+### AI Coding Assist Note: 
+This code was produced by myself co-engineering with AI tools (specifically Codex).
+However, this is **not** a 'vibe-coded' application. I have a technical background as both a 
+programmer an technical system builder.  As much as possible I have tried to ensure CPU/RAM efficiency,
+robust code deployment and secure and reliable operations.  I did not write every line of code 
+by hand myself, but I have taken every care possible in its build and operational testing.
+That said - nothing is perfect. So as you find issues - please log issues with the error and steps to reproduce.
+
+
+
+
+
 
 ## First sound
 
