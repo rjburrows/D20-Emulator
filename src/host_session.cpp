@@ -113,9 +113,12 @@ std::shared_ptr<const Firmware> HostSession::loadBounded(const SessionState& sta
             try{
                 auto selected=defaults&&readDefaults?readDefaults():state;
                 const bool empty=defaults&&selected.firmwareFolder.empty()&&selected.presetFolder.empty();
-                auto firmware=empty?Firmware{}:read(selected);std::string note;
+                // Construct directly on the heap. Firmware's fixed ROM arrays are
+                // large relative to the default stack of a background reader.
+                auto owned=empty?std::make_shared<const Firmware>()
+                                :std::shared_ptr<const Firmware>(new Firmware(read(selected)));
+                std::string note;
                 if(saveDefaults&&writeDefaults&&!result->abandoned.load(std::memory_order_acquire)&&epochState->load(std::memory_order_relaxed)==epoch){try{writeDefaults(selected,saveDefaults==1);}catch(const std::exception& error){note=std::string("ROMs loaded, but shared locations could not be saved: ")+error.what();}catch(...){note="ROMs loaded, but shared locations could not be saved";}}
-                auto owned=std::make_shared<const Firmware>(std::move(firmware));
                 std::lock_guard<std::mutex> lock(result->mutex);result->firmware=std::move(owned);result->resolved=std::move(selected);result->warning=std::move(note);
             }
             catch(...){std::lock_guard<std::mutex> lock(result->mutex);result->error=std::current_exception();}

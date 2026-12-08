@@ -131,7 +131,7 @@ std::shared_ptr<const std::vector<Byte>> loadReverbROM(const juce::File& directo
     const auto matches=findRoms(directory,std::array{reverbRom});
     return optionalReverb(directory,matches.front());
 }
-static Firmware readFirmware(const juce::File& directory, const juce::File& presets) {
+static void readFirmware(const juce::File& directory, const juce::File& presets, Firmware& result) {
     const auto firmware=findRoms(directory,firmwareRoms);
     for(size_t i=0;i<firmware.size();++i)requireRom(directory,firmwareRoms[i],firmware[i]);
     const auto sounds=findRoms(presets,presetRoms);
@@ -154,20 +154,24 @@ static Firmware readFirmware(const juce::File& directory, const juce::File& pres
             cachedPcm=pcm;
         }
     }
-    Firmware result; result.pcm=pcm;result.reverb=optionalReverb(presets,reverb);
+    result.pcm=pcm;result.reverb=optionalReverb(presets,reverb);
     for (size_t i = 0; i < a.getSize(); ++i) { result.main[2*i] = static_cast<const Byte*>(b.getData())[i]; result.main[2*i+1] = static_cast<const Byte*>(a.getData())[i]; }
     std::copy_n(static_cast<const Byte*>(c.getData()), result.sequencer.size(), result.sequencer.begin());
     std::copy_n(static_cast<const Byte*>(p.getData()), result.presets.size(), result.presets.begin());
-    return result;
 }
 Firmware loadFirmware(const juce::File& directory, const juce::File& presets, bool shareConcurrent) {
-    if (!shareConcurrent) return readFirmware(directory, presets);
+    if (!shareConcurrent) {
+        auto firmware=std::make_unique<Firmware>();
+        readFirmware(directory,presets,*firmware);
+        return std::move(*firmware);
+    }
 
     using Key = std::pair<juce::String, juce::String>;
     static std::mutex mutex;
-    static std::map<Key, std::shared_future<Firmware>> reads;
+    using Images=std::shared_ptr<const Firmware>;
+    static std::map<Key, std::shared_future<Images>> reads;
     const Key key{directory.getFullPathName(), presets.getFullPathName()};
-    std::promise<Firmware> result;
+    std::promise<Images> result;
     auto future = result.get_future().share();
     bool ownsRead = false;
     {
@@ -178,14 +182,16 @@ Firmware loadFirmware(const juce::File& directory, const juce::File& presets, bo
     }
     if (ownsRead) {
         try {
-            result.set_value(readFirmware(directory, presets));
+            auto firmware=std::make_shared<Firmware>();
+            readFirmware(directory,presets,*firmware);
+            result.set_value(std::move(firmware));
         } catch (...) {
             result.set_exception(std::current_exception());
         }
         std::lock_guard<std::mutex> lock(mutex);
         reads.erase(key);
     }
-    return future.get();
+    return *future.get();
 }
 
 }
