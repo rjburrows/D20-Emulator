@@ -33,8 +33,8 @@ std::uint64_t framesForTicks(std::uint64_t ticks,unsigned sampleRate) noexcept {
         +(ticks%Machine::ticksPerSecond)*sampleRate/Machine::ticksPerSecond;
 }
 }
-HostSession::HostSession(Loader inputLoader, RendererFactory factory,unsigned timeoutMs,DefaultsReader readDefaults,DefaultsWriter writeDefaults)
-    : loader(std::move(inputLoader)), rendererFactory(std::move(factory)), romTimeoutMs(timeoutMs), defaultsReader(std::move(readDefaults)), defaultsWriter(std::move(writeDefaults)), saved(std::make_shared<const SessionState>()), worker([this] { work(); }) {}
+HostSession::HostSession(Loader inputLoader, RendererFactory factory,unsigned timeoutMs,DefaultsReader readDefaults,DefaultsWriter writeDefaults,Loader sharedLoader)
+    : loader(std::move(inputLoader)), startupLoader(std::move(sharedLoader)), rendererFactory(std::move(factory)), romTimeoutMs(timeoutMs), defaultsReader(std::move(readDefaults)), defaultsWriter(std::move(writeDefaults)), saved(std::make_shared<const SessionState>()), worker([this] { work(); }) {}
 HostSession::~HostSession() {
     { std::lock_guard<std::mutex> lock(mutex); romLoadEpoch->fetch_add(1,std::memory_order_relaxed);quitting = true; commands.clear(); }
     wake.notify_one(); worker.join();
@@ -108,7 +108,7 @@ std::shared_ptr<const Firmware> HostSession::loadBounded(const SessionState& sta
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     try {
-        std::thread([result,read=loader,state,readDefaults=defaultsReader,writeDefaults=defaultsWriter,epochState=romLoadEpoch,epoch,defaults,saveDefaults]{
+        std::thread([result,read=saveDefaults==1||!startupLoader?loader:startupLoader,state,readDefaults=defaultsReader,writeDefaults=defaultsWriter,epochState=romLoadEpoch,epoch,defaults,saveDefaults]{
             struct Release{~Release(){romReaders.fetch_sub(1,std::memory_order_release);}} release;
             try{
                 auto selected=defaults&&readDefaults?readDefaults():state;
@@ -144,7 +144,7 @@ bool HostSession::setValueSlider(unsigned value) {
 bool HostSession::setMasterVolume(unsigned value) {
     return value<=1023 && input(Action::MasterVolume,value,0);
 }
-bool HostSession::input(Action action,unsigned first,unsigned second,const PanelBinding* release) {
+bool HostSession::input(Action action,unsigned first,unsigned second,const PanelBinding* release, std::future<std::string>* completion) {
     std::lock_guard<std::mutex> lock(mutex);
     const bool keyRelease=action==Action::KeyboardKey&&second==0;
     if(quitting || !published.loaded || (!keyRelease&&(published.busy || pendingRestore)) || !published.machine.fault.empty())return false;
@@ -157,6 +157,10 @@ bool HostSession::input(Action action,unsigned first,unsigned second,const Panel
     if(action==Action::KeyboardKey&&pendingKeyboardCount>=(keyRelease?65u:64u))return false;
     Command command{action,{},{},first,second};
     if(release)command.panelRelease=*release;
+    if (completion) {
+        command.floppyCompletion = std::make_shared<std::promise<std::string>>();
+        *completion = command.floppyCompletion->get_future();
+    }
     commands.push_back(std::move(command));if(action==Action::KeyboardKey)++pendingKeyboardCount;wake.notify_one();return true;
 }
 bool HostSession::insertFloppy(const FloppyState& media, const FloppyState* expected,
@@ -171,12 +175,13 @@ bool HostSession::insertFloppy(const FloppyState& media, const FloppyState* expe
     }
     commands.push_back(std::move(c));wake.notify_one();return true;
 }
-bool HostSession::ejectFloppy(){return input(Action::FloppyEject,0,0);}
+bool HostSession::ejectFloppy(std::future<std::string>* completion){return input(Action::FloppyEject,0,0,nullptr,completion);}
 void HostSession::setFloppyWriter(std::function<void(const FloppyState&)> writer){std::lock_guard<std::mutex> lock(mutex);floppyWriter=std::move(writer);}
-bool HostSession::importSysex(std::shared_ptr<const std::vector<Byte>> bytes,bool filePacing) {
+bool HostSession::importSysex(std::shared_ptr<const std::vector<Byte>> bytes,bool filePacing,std::optional<std::uint64_t> expectedGeneration) {
     if(!filePacing)return bytes&&receiveSysex(bytes->data(),unsigned(bytes->size()));
     if(!bytes||!validSysexFile(*bytes))return false;
     std::lock_guard<std::mutex> lock(mutex);
+    if(expectedGeneration && *expectedGeneration!=audioGeneration())return false;
     if(sysexInput.active()){sysexInput.reject("File import overlaps selected-port SysEx; use one source at a time");return false;}
     if(sysexInput.stopped())return false;
     if(quitting||!published.loaded||published.busy||pendingRestore||!published.machine.fault.empty()||commands.size()>=64||pendingImportCount>=8)return false;
@@ -234,6 +239,7 @@ HostSession::View HostSession::view() const {
     }
     result.sysexInput=sysexInput.view();result.sysexInput.inFlight=result.sysexInput.inFlight||sysexFileInFlight;
     result.underrunFrames=missingFrames.load(std::memory_order_relaxed);
+    {std::lock_guard<std::mutex> captureLock(midiMutex);result.capturedSysexBytes=unsigned(sysexCapture.size());}
     if (!result.busy && transportFault.load(std::memory_order_acquire)) {
         result.status = "Audio queue recovering; sound RAM retained";
         result.audioStatus = AudioStatus::Unavailable;
@@ -271,18 +277,24 @@ bool HostSession::enqueueAudio(const AudioBlock& block) noexcept {
         generation.fetch_and(~std::uint64_t(1),std::memory_order_release);
         return false;
     }
-    // Only signal during suspension. Active streams keep their short timed wait.
+    // Windows wakes on new audio even during playback because a short
+    // timed wait can overshoot on a coarse system clock.
     if(audioWorkerWaiting.load(std::memory_order_relaxed)
        && audioWorkerWaiting.exchange(false,std::memory_order_relaxed))wake.notify_one();
     return true;
 }
 bool HostSession::awaitOfflineAudio(std::uint64_t ticket,std::uint64_t gen) {
-    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
-    while(processedTicket.load(std::memory_order_acquire)<ticket) {
-        if(gen!=audioGeneration() || std::chrono::steady_clock::now()>=deadline) return false;
-        std::this_thread::sleep_for(std::chrono::microseconds(100));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    std::unique_lock<std::mutex> lock(mutex);
+    offlineWaiting = true;
+    while (processedTicket < ticket && gen == audioGeneration() && !quitting) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) break;
+        // The callback can invalidate the generation without taking this mutex.
+        offlineReady.wait_until(lock, std::min(deadline, now + std::chrono::milliseconds(100)));
     }
-    return true;
+    offlineWaiting = false;
+    return processedTicket >= ticket && gen == audioGeneration() && !quitting;
 }
 void HostSession::readAudio(float* left,float* right,unsigned frames,std::uint64_t sampleStart,
                             std::uint64_t gen,std::uint64_t streamId,unsigned latency) noexcept {
@@ -325,7 +337,7 @@ void HostSession::readAudio(float* left,float* right,unsigned frames,std::uint64
         missing+=count-unsigned(grace);
         offset+=count;
     }
-    missingFrames.fetch_add(missing,std::memory_order_relaxed);
+    if(missing)missingFrames.fetch_add(missing,std::memory_order_relaxed);
 }
 bool HostSession::applyLifecycleCommand(const Command& command,std::unique_ptr<Machine>& machine,
                                         std::unique_ptr<SoundRenderer>& renderer,SessionState& active,
@@ -420,7 +432,15 @@ void HostSession::work() {
     AudioBlock audio;
     std::uint64_t currentGeneration=0,currentStream=0;
     std::string floppyMessage;
+    std::uint64_t physicalWriteDeadline = 0;
     const auto syncFloppy=[&]{if(machine&&active.floppy&&machine->floppyDirty()&&!machine->snapshot().floppyBusy){
+        const bool physical = active.floppy->link && active.floppy->link->physicalDrive >= 0;
+        if (physical) {
+            // The native controller may go idle between writes. Publish only
+            // after the firmware confirms the entire disk operation.
+            if (!physicalWriteDeadline || machine->snapshot().lcd.row(0).find("Complete") != 0) return;
+            physicalWriteDeadline = 0;
+        }
         active.floppy->image=std::make_shared<const std::vector<Byte>>(machine->floppyBytes());machine->clearFloppyDirty();savedStateChanged=true;
         std::function<void(const FloppyState&)> writer;{std::lock_guard<std::mutex> lock(mutex);writer=floppyWriter;}
         if(writer&&active.floppy->externalLinked&&!active.floppy->writeProtected)writer(*active.floppy);
@@ -560,15 +580,19 @@ void HostSession::work() {
             }))
             published.romLoadError = error;
     };
+    unsigned renderWindowFrames=0, renderWindowPeak=0, previousRenderPeak=0;
     const auto publishWork=[&](const Command& command,bool control,bool idleTick,bool failed,
-                               unsigned cancelledInputs,unsigned lostMidi,std::string status) {
+                               unsigned cancelledInputs,unsigned lostMidi,std::string status, unsigned renderMicros) {
         auto nextSaved = savedStateChanged ? std::make_shared<const SessionState>(active) : nullptr;
         savedStateChanged=false;
+        auto nextMachine=machine?machine->snapshot():MachineSnapshot{};
+        const auto voices=renderer?renderer->voiceDiagnostics():SoundRenderer::VoiceDiagnostics{};
         std::lock_guard<std::mutex> lock(mutex);
         if(nextSaved)saved = std::move(nextSaved);
         // Recount after CPU work or reset/relink, including preserved machines
         // after failed ROM loads. An in-flight command stays counted until here.
-        pendingKeyboardCount=(machine?machine->queuedKeyboardKeys():0)+unsigned(std::count_if(commands.begin(),commands.end(),[](const auto& c){return c.action==Action::KeyboardKey;}));
+        if (pendingKeyboardCount)
+            pendingKeyboardCount=(machine?machine->queuedKeyboardKeys():0)+unsigned(std::count_if(commands.begin(),commands.end(),[](const auto& c){return c.action==Action::KeyboardKey;}));
         published.droppedMidi += lostMidi;
         if (control && command.action == Action::Restore) {
             if (pendingRestore == command.saved) pendingRestore.reset();
@@ -585,26 +609,29 @@ void HostSession::work() {
             published.previousStateTime.reset();
             published.previousStateFile.clear();
         }
-        published.voices=renderer?renderer->voiceDiagnostics():SoundRenderer::VoiceDiagnostics{};
+        published.voices=voices;
         published.masterVolume=active.masterVolume;published.floppyMessage=floppyMessage;
-        {std::lock_guard<std::mutex> captureLock(midiMutex);published.capturedSysexBytes=unsigned(sysexCapture.size());}
         published.midiOutputErrors=midiOutputErrors+midiParser.errors;
-        const auto nextMachine=machine?machine->snapshot():MachineSnapshot{};
         if(nextMachine.midiRxOverruns>published.machine.midiRxOverruns)sysexInput.firmwareError("D-20 MIDI UART overrun detected");
         if(nextMachine.lcd.row(0).find("MIDI Buffer Full")!=std::string::npos&&published.machine.lcd.row(0).find("MIDI Buffer Full")==std::string::npos)
             sysexInput.firmwareError("Original D-20 firmware reported MIDI Buffer Full");
-        published.machine = nextMachine;
         published.audioStatus = audioStatus;
         published.audioReady = bool(renderer); published.reverbReady = renderer && renderer->hasReverb(); published.loaded = bool(machine); published.status = std::move(status);
         published.busy = false;published.romLoading=false;
 
-        if (failed || !published.machine.fault.empty())
+        if (failed || !nextMachine.fault.empty())
             generation.store(generation.load(std::memory_order_relaxed) & ~std::uint64_t(1), std::memory_order_release);
         published.completed+=cancelledInputs;
         while(!inputDeadlines.empty() && machine && machine->ticks()>=inputDeadlines.front()) {
             inputDeadlines.pop_front();++published.completed;
         }
         if (machine) {
+            if (physicalWriteDeadline) {
+                const auto page = nextMachine.lcd.row(0);
+                if (machine->ticks() >= physicalWriteDeadline || page.find("Error") != std::string::npos
+                    || page.find("Protect") != std::string::npos || page.find("Part1") == 0)
+                    physicalWriteDeadline = 0;
+            }
             const auto lamp = panelLamp("startStop", nextMachine.panelLeds);
             if (lamp && lamp != previousTransportLamp)
                 transportClockUntil = machine->ticks() + transportLampTimeout;
@@ -612,14 +639,29 @@ void HostSession::work() {
             idleClock = !inputDeadlines.empty() || machine->ticks() < panelSettleUntil
                 || sysexInput.active() || sysexFileInFlight || !imports.empty()
                 || machine->queuedMidiBytes() != 0 || nextMachine.floppyBusy
-                || lamp == 2 || machine->ticks() < transportClockUntil;
+                || lamp == 2 || machine->ticks() < transportClockUntil || physicalWriteDeadline != 0;
         }
+        published.machine = std::move(nextMachine);
+        published.physicalFloppyWrite = physicalWriteDeadline != 0;
         if (control && !panelInput(command.action)) {
             if(command.action!=Action::Defaults)++published.completed;
             if (!failed && machine && published.machine.fault.empty() && commands.empty())
                 generation.store(generation.load(std::memory_order_relaxed) | 1, std::memory_order_release);
-        } else if(!control && !idleTick) { ++published.audioBlocks; published.transportTicks = audio.end - audioOrigin;
-            if(!failed) processedTicket.store(audio.ticket,std::memory_order_release); }
+        } else if(!control && !idleTick) {
+            ++published.audioBlocks;
+            published.transportTicks = audio.end - audioOrigin;
+            published.audioSampleRate=audio.sampleRate;
+            published.audioBlockFrames=audio.samples;
+            renderWindowFrames+=audio.samples;
+            renderWindowPeak=std::max(renderWindowPeak,renderMicros);
+            if (renderWindowFrames>=audio.sampleRate) {
+                previousRenderPeak=renderWindowPeak;
+                renderWindowPeak=renderWindowFrames=0;
+            }
+            published.peakRenderMicros=std::max(previousRenderPeak,renderWindowPeak);
+            if(!failed) processedTicket = audio.ticket;
+        }
+        if (offlineWaiting) offlineReady.notify_one();
     };
 
     for (;;) {
@@ -631,6 +673,8 @@ void HostSession::work() {
                 rendering=false;fillFrames=0;
                 if(renderer){renderer->silence();relayCompletions();}
                 generation.store((generation.load(std::memory_order_relaxed)+2)|1,std::memory_order_release);
+                if (offlineWaiting) offlineReady.notify_one();
+                ++published.transportRecoveries;
                 published.status="Audio transport recovered; sound RAM retained";
                 published.audioStatus = AudioStatus::Unavailable;
             }
@@ -648,13 +692,18 @@ void HostSession::work() {
             else {
                 const auto waitingStream=stream.load(std::memory_order_relaxed);
                 const bool activeAudio=audioIsActive();
-                if(!activeAudio)audioWorkerWaiting.store(true,std::memory_order_relaxed);
+#if defined(_WIN32)
+                const bool notifyOnAudio = true;
+#else
+                const bool notifyOnAudio = !activeAudio;
+#endif
+                if(notifyOnAudio)audioWorkerWaiting.store(true,std::memory_order_relaxed);
                 // A timed fallback covers a signal arriving just before wait begins.
                 const auto interval=std::chrono::milliseconds(activeAudio?2:idleClock&&waitingStream==lastStream?20:4);
                 wake.wait_for(lock,interval,
                     [&] {return quitting || sysexWake || !commands.empty() || !audioQueue->empty()
                         || stream.load(std::memory_order_relaxed)!=waitingStream;});
-                if(!activeAudio)audioWorkerWaiting.store(false,std::memory_order_relaxed);
+                if(notifyOnAudio)audioWorkerWaiting.store(false,std::memory_order_relaxed);
             }
             if (quitting) return;
             if(sysexResetPending){pendingImportCount-=unsigned(imports.size());imports.clear();importOffset=0;sysexResetPending=false;}
@@ -679,11 +728,13 @@ void HostSession::work() {
         }
         std::string status;
         audioStatus = AudioStatus::Unavailable;
+        const auto renderStart=std::chrono::steady_clock::now();
         unsigned lostMidi = 0;
         bool failed = false,preparedBoot=false;
         std::string floppyMountError;
         try {
             if(control && !panelInput(command.action)) {
+                physicalWriteDeadline = 0;
                 {std::lock_guard<std::mutex> lock(mutex);if(sysexInput.active()||pendingImportCount||sysexFileInFlight)sysexInput.fail("D-20 restart interrupted buffered SysEx");}
                 cancelledInputs=unsigned(inputDeadlines.size());inputDeadlines.clear();idleClock=false;panelSettleUntil=0;transportClockUntil=0;previousTransportLamp=0;{std::lock_guard<std::mutex> lock(mutex);pendingImportCount-=unsigned(imports.size());}imports.clear();importOffset=0;
             }
@@ -713,13 +764,14 @@ void HostSession::work() {
                              || active.floppy->link != command.expectedFloppy->link))
                         floppyMountError = "Floppy changed during native-file operation; try again";
                     else if (command.action == Action::FloppyInsert) {
+                        physicalWriteDeadline = 0;
                         const auto& media = *command.saved->floppy;
                         machine->insertFloppy(*media.image, media.writeProtected);
                         active.floppy = media;
                         floppyMessage = "Floppy inserted";
                         savedStateChanged = true;
                     }
-                    else {machine->ejectFloppy();active.floppy.reset();floppyMessage="No floppy inserted";savedStateChanged=true;}
+                    else {physicalWriteDeadline=0;machine->ejectFloppy();active.floppy.reset();floppyMessage="No floppy inserted";savedStateChanged=true;}
                     if (!floppyMountError.empty()) floppyMessage = floppyMountError;
                     inputDeadlines.push_back(machine->ticks());
                 } else if(command.action==Action::MidiImport){
@@ -731,8 +783,19 @@ void HostSession::work() {
                     inputDeadlines.push_back(machine->ticks());
                 } else if(command.action==Action::KeyboardKey)
                     inputDeadlines.push_back(machine->setKeyboardKey(command.first,command.second!=0));
-                else if(command.action==Action::PanelTap)
+                else if(command.action==Action::PanelTap) {
+                    if (active.floppy && active.floppy->link && active.floppy->link->physicalDrive >= 0
+                        && command.first == 0) {
+                        if (command.second == 0) physicalWriteDeadline = 0;
+                        if (command.second == 7 && !active.floppy->writeProtected) {
+                            const auto page = machine->snapshot().lcd.row(0);
+                            if (page.find("Disk Save  Sure?") == 0 || page.find("DiskDelete Sure?") == 0
+                                || page.find("DiskFormat Sure?") == 0)
+                                physicalWriteDeadline = machine->ticks() + 90 * Machine::ticksPerSecond;
+                        }
+                    }
                     inputDeadlines.push_back(machine->tapPanelSwitch(command.first,command.second,command.panelRelease ? &*command.panelRelease : nullptr));
+                }
                 else if(command.action==Action::ValueSlider)
                     inputDeadlines.push_back(machine->setValueSlider(command.first));
                 else inputDeadlines.push_back(machine->holdPanelSwitch(command.first,command.second,command.action==Action::PanelHoldDown));
@@ -744,6 +807,7 @@ void HostSession::work() {
                     throw std::runtime_error("Unsupported host audio format");
                 if (audio.generation != lastGeneration || audio.stream != lastStream) {
                     const bool restart = lastStream != 0;
+                    renderWindowFrames=renderWindowPeak=previousRenderPeak=0;
                     audioOrigin = audio.start; machineOrigin = machine->ticks();
                     lastEnd = audio.start; lastGeneration = audio.generation; lastStream = audio.stream;
                     renderedFrames=0;fillFrames=0;sampleOrigin=audio.sampleStart;renderRate=audio.sampleRate;
@@ -831,7 +895,9 @@ void HostSession::work() {
         }
         try {syncFloppy();} catch(const std::exception& error) {floppyMessage=std::string("Floppy snapshot: ")+error.what();}
         if (command.floppyCompletion && failed) floppyMountError = status;
-        publishWork(command,control,idleTick,failed,cancelledInputs,lostMidi,std::move(status));
+        const auto renderMicros=control||idleTick?0u:unsigned(std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now()-renderStart).count());
+        publishWork(command,control,idleTick,failed,cancelledInputs,lostMidi,std::move(status),renderMicros);
         if (command.floppyCompletion) {
             command.floppyCompletion->set_value(std::move(floppyMountError));
         }

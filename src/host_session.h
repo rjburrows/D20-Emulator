@@ -27,11 +27,13 @@ public:
         std::string status = "Select firmware and preset ROM folders";
         SoundRenderer::VoiceDiagnostics voices;
         std::string floppyMessage,romLoadError,romDefaultsMessage;
-        bool romLoading=false, restoringState=false;
+        bool romLoading=false, restoringState=false, physicalFloppyWrite=false;
         // A value of zero means a previous state exists without a save timestamp.
         std::optional<std::int64_t> previousStateTime;
         std::string previousStateFile;
         unsigned masterVolume=1023;
+        unsigned audioSampleRate=0, audioBlockFrames=0, peakRenderMicros=0;
+        std::uint64_t transportRecoveries=0;
         unsigned capturedSysexBytes=0,midiOutputErrors=0,queuedSysexFiles=0;
         SysexInput::View sysexInput;
         bool loaded = false, busy = false, audioReady = false, reverbReady = false;
@@ -42,7 +44,7 @@ public:
     using RendererFactory = std::function<std::unique_ptr<SoundRenderer>(const Firmware&)>;
     using DefaultsReader=std::function<SessionState()>;
     using DefaultsWriter=std::function<void(const SessionState&,bool)>;
-    explicit HostSession(Loader loader = {}, RendererFactory renderer = {}, unsigned romTimeoutMs=10000,DefaultsReader defaultsReader={},DefaultsWriter defaultsWriter={});
+    explicit HostSession(Loader loader = {}, RendererFactory renderer = {}, unsigned romTimeoutMs=10000,DefaultsReader defaultsReader={},DefaultsWriter defaultsWriter={},Loader startupLoader={});
     ~HostSession();
     HostSession(const HostSession&) = delete;
     HostSession& operator=(const HostSession&) = delete;
@@ -55,10 +57,10 @@ public:
     bool setMasterVolume(unsigned value);
     bool insertFloppy(const FloppyState&, const FloppyState* expected = nullptr,
                       std::future<std::string>* completion = nullptr);
-    bool ejectFloppy();
+    bool ejectFloppy(std::future<std::string>* completion = nullptr);
     void setFloppyWriter(std::function<void(const FloppyState&)>);
 
-    bool importSysex(std::shared_ptr<const std::vector<Byte>>,bool filePacing=true);
+    bool importSysex(std::shared_ptr<const std::vector<Byte>>,bool filePacing=true, std::optional<std::uint64_t> expectedGeneration={});
     bool receiveSysex(const Byte*,unsigned);
     void partialSysex(unsigned);
     void sysexAssemblyError(const std::string&);
@@ -84,18 +86,19 @@ public:
 private:
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
     struct Command { Action action; std::shared_ptr<const Firmware> firmware; std::shared_ptr<const SessionState> saved; unsigned first=0,second=0; std::shared_ptr<const std::vector<Byte>> midi; std::uint64_t romEpoch=0; std::shared_ptr<std::promise<std::shared_ptr<const ToolsMemory>>> snapshot; std::optional<PanelBinding> panelRelease; std::optional<FloppyState> expectedFloppy; std::shared_ptr<std::promise<std::string>> floppyCompletion; };
-    bool input(Action,unsigned,unsigned,const PanelBinding* release=nullptr);
+    bool input(Action,unsigned,unsigned,const PanelBinding* release=nullptr, std::future<std::string>* completion=nullptr);
     void work();
     // Returns true when a transactional relink has already booted the new machine.
     bool applyLifecycleCommand(const Command&,std::unique_ptr<Machine>&,std::unique_ptr<SoundRenderer>&,
                                SessionState&,bool& savedStateChanged,std::string& status);
     std::shared_ptr<const Firmware> loadBounded(const SessionState&,std::uint64_t epoch,SessionState* resolved=nullptr,bool defaults=false,unsigned saveDefaults=0,std::string* warning=nullptr);
     mutable std::mutex mutex;
-    std::condition_variable wake;
+    std::condition_variable wake, offlineReady;
+    bool offlineWaiting = false;
     std::deque<Command> commands;
     View published;
     bool quitting = false;
-    Loader loader;
+    Loader loader, startupLoader;
     RendererFactory rendererFactory;
     unsigned romTimeoutMs;
     DefaultsReader defaultsReader;
@@ -118,7 +121,8 @@ private:
     RenderedAudio reading{}; // exclusively owned by the audio consumer
     bool readingValid = false;
     std::uint64_t readingGeneration = 0, readingStream = 0, readingOrigin = 0;
-    std::atomic<std::uint64_t> missingFrames{0}, processedTicket{0};
+    std::atomic<std::uint64_t> missingFrames{0};
+    std::uint64_t processedTicket = 0; // Protected by mutex.
     std::atomic<bool> transportFault{false}, audioWorkerWaiting{false};
     bool streamRunning=false; // Guarded by mutex.
     std::atomic<std::uint64_t> generation{0}, stream{0}, droppedAudio{0};

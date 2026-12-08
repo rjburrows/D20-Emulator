@@ -1,5 +1,6 @@
 #include "ToolsManager.h"
 #include "ExportInfo.h"
+#include "BoundedFile.h"
 #include <filesystem>
 namespace {
 void require(bool c,const std::string& s){if(!c)throw std::runtime_error(s);}
@@ -48,13 +49,37 @@ void ToolsManager::stop(){{std::lock_guard<std::mutex> lock(mutex);quitting=true
 void ToolsManager::cancel(){++epoch;}
 ToolsManager::View ToolsManager::view()const{std::lock_guard<std::mutex> lock(mutex);return current;}
 bool ToolsManager::enqueue(Job j){std::lock_guard<std::mutex> lock(mutex);if(quitting||current.busy)return false;j.token=epoch.load();current.busy=true;current.status="Working...";jobs.push_back(std::move(j));wake.notify_one();return true;}
+ToolsManager::SysexFileView ToolsManager::sysexFileView() const {
+    std::lock_guard<std::mutex> lock(mutex);
+    return sysexFile;
+}
+bool ToolsManager::importSysexFile(const juce::File& file) {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (quitting || current.busy) return false;
+    Job job{Action::Sysex};
+    job.file=file;
+    job.token=epoch.load();
+    job.generation=session.audioGeneration();
+    jobs.push_back(std::move(job));
+    current.busy=true;
+    sysexFile.busy=true;
+    sysexFile.accepted=false;
+    sysexFile.status="Reading " + file.getFileName() + "…";
+    wake.notify_one();
+    return true;
+}
+void ToolsManager::cancelSysexFile() {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (sysexFile.busy) ++epoch;
+    else sysexFile.status.clear();
+}
 bool ToolsManager::load(const juce::File& f){Job j{Action::Load};j.file=f;return enqueue(std::move(j));}
 bool ToolsManager::live(){return enqueue(Job{Action::Live});}
 bool ToolsManager::mounted(const juce::File& cli,const d20::FloppyState& f){Job j{Action::Mounted};j.cli=cli;j.floppy=f;return enqueue(std::move(j));}
 bool ToolsManager::selectMounted(const std::string& n){Job j{Action::Select};j.name=n;return enqueue(std::move(j));}
 bool ToolsManager::exportD110(const juce::File& folder,const d20::tools::D110Options& options){Job j{Action::D110};j.file=folder;j.d110=options;return enqueue(std::move(j));}
 bool ToolsManager::exportMidi(const juce::File& f,const d20::tools::Options& o,const juce::File& factory){Job j{Action::Midi};j.file=f;j.options=o;j.factory=factory;return enqueue(std::move(j));}
-d20::tools::Bytes ToolsManager::read(const juce::File& file,const d20::tools::Cancel& cancelled)const{
+d20::tools::Bytes ToolsManager::read(const juce::File& file,const d20::tools::Cancel& cancelled,Reader overrideReader)const{
     struct Result {std::mutex mutex;std::condition_variable wake;bool done=false;d20::tools::Bytes bytes;std::exception_ptr error;};
     static std::atomic<unsigned> readers{0};
     d20::retainBackgroundReaderModule();
@@ -63,7 +88,7 @@ d20::tools::Bytes ToolsManager::read(const juce::File& file,const d20::tools::Ca
     for(;;){require(!cancelled(),"Tools operation cancelled");auto count=readers.load();if(count<4&&readers.compare_exchange_weak(count,count+1))break;require(std::chrono::steady_clock::now()<deadline,"File readers are blocked; make the source available locally and retry");std::this_thread::sleep_for(std::chrono::milliseconds(10));}
     const auto releaseSlot=[](std::atomic<unsigned>* quota){--*quota;};
     std::unique_ptr<std::atomic<unsigned>,decltype(releaseSlot)> slot(&readers,releaseSlot);
-    std::thread([readerSlot=std::move(slot),file,result,reader=sourceReader]{
+    std::thread([readerSlot=std::move(slot),file,result,reader=overrideReader?std::move(overrideReader):sourceReader]{
         try{result->bytes=reader(file);}catch(...){result->error=std::current_exception();}
         {std::lock_guard<std::mutex> lock(result->mutex);result->done=true;}result->wake.notify_one();
     }).detach();
@@ -78,6 +103,37 @@ void ToolsManager::work(){
     std::deque<std::string> activity;
     for(;;){Job job;View next;std::optional<std::map<std::string,d20::tools::Bytes>> mountedUpdate;{std::unique_lock<std::mutex> lock(mutex);wake.wait(lock,[&]{return quitting||!jobs.empty();});if(quitting)return;job=std::move(jobs.front());jobs.pop_front();next=current;}
         auto cancelled=[&]{return epoch.load()!=job.token;};
+        if (job.action==Action::Sysex) {
+            juce::String status;
+            bool accepted=false;
+            try {
+                auto bytes=read(job.file,cancelled,[](const juce::File& file){
+                    const auto data=d20::readBoundedFile(file,1048576);
+                    require(!data.isEmpty(),"Could not load an empty SysEx file");
+                    const auto* begin=static_cast<const d20::Byte*>(data.getData());
+                    return d20::tools::Bytes(begin,begin+data.getSize());
+                });
+                if (job.file.hasFileExtension("mid;midi"))
+                    bytes=d20::tools::midiSysexForImport(bytes);
+                auto payload=std::make_shared<const d20::tools::Bytes>(std::move(bytes));
+                std::lock_guard<std::mutex> lock(mutex);
+                if (!cancelled())
+                    accepted=session.importSysex(std::move(payload),true,job.generation);
+                status=accepted?"SysEx queued at MIDI speed": "SysEx import rejected. Check the instance and input status, then retry.";
+            } catch (const std::exception& error) {
+                status=error.what();
+            } catch (...) {
+                status="Unexpected SysEx file error";
+            }
+            std::lock_guard<std::mutex> lock(mutex);
+            if (quitting) return;
+            sysexFile.status=cancelled()?"SysEx file import cancelled":status;
+            sysexFile.accepted=accepted;
+            sysexFile.busy=false;
+            ++sysexFile.completed;
+            current.busy=false;
+            continue;
+        }
         const auto previousDocument=next.document;
         const auto retainPrevious=[&]{next.document=previousDocument;};
         const auto info=[&](std::string message,const juce::String& status){

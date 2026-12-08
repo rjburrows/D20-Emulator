@@ -45,6 +45,34 @@ void malformedMidiCases(){
     Bytes whitespace{0,9,10,13,32};whitespace.insert(whitespace.end(),p.begin(),p.end());check(inspect(whitespace,"padded").areas.count(16)==1,"legal SysEx whitespace rejected");rejects([&]{inspect({240,65,0x90,247},"status inside file frame");});
     Document unknown;put(unknown,0x11,1,{2});check(unknown.areas.at(17).coverage()==1,"unknown area bytes not retained");
 }
+void midiSysexImportCases() {
+    const auto patch = packet(3, 0, {1, 2, 3});
+    const auto timbre = packet(4, 0, {4, 5});
+    Bytes later = sysexEvent(patch);
+    later[0] = 20;
+    later.insert(later.end(), {0, 0xff, 0x2f, 0});
+    Bytes earlier{0, 0x90, 60, 100, 0, 0xf0, 3};
+    earlier.insert(earlier.end(), timbre.begin()+1, timbre.begin()+4);
+    earlier.insert(earlier.end(), {0, 0xf7, std::uint8_t(timbre.size()-4)});
+    earlier.insert(earlier.end(), timbre.begin()+4, timbre.end());
+    earlier.insert(earlier.end(), {0, 0xff, 0x2f, 0});
+
+    auto file = smfTrack(later, 1);
+    file[11] = 2;
+    const auto secondTrack = smfTrack(earlier);
+    file.insert(file.end(), secondTrack.begin()+14, secondTrack.end());
+    auto expected = timbre;
+    expected.insert(expected.end(), patch.begin(), patch.end());
+    check(midiSysexForImport(file)==expected, "MIDI SysEx import altered frame bytes or time order");
+    file.resize(1024, 0xf0);
+    check(midiSysexForImport(file)==expected, "legacy padding was read as SysEx");
+    file.push_back(0);
+    rejects([&]{midiSysexForImport(file);});
+    rejects([]{midiSysexForImport(smfTrack({0, 0x90, 60, 100, 0, 0xff, 0x2f, 0}));});
+    rejects([]{midiSysexForImport(smfTrack({0, 0xf0, 1, 0x41}));});
+    const auto oversized=packet(4, 0, Bytes(4096));
+    rejects([&]{midiSysexForImport(smfTrack(sysexEvent(oversized)));});
+}
 // Variable native containers, constructed from independent section markers.
 Bytes variableContainer(unsigned eventCount,bool all){
     auto original=native();const unsigned next=((0x1a00+eventCount)/256+1)*256;

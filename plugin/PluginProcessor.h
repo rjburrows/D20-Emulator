@@ -36,6 +36,7 @@ public:
     std::shared_ptr<FloppyManager> floppies;
     std::shared_ptr<ToolsManager> tools;
     std::uint64_t rejectedMidiCount() const noexcept { return rejectedMidi.load(std::memory_order_relaxed); }
+    unsigned pipelineLatencySamples() const noexcept { return outputLatency.load(std::memory_order_relaxed); }
     unsigned editorZoom = 100; // Message-thread UI only; host DPI scaling stays independent.
     bool showKeyboard = true; // Message-thread UI preference; survives editor reopening only.
     IncomingNotes::Keys consumeIncomingNotes() noexcept { return incomingNotes.consume(); }
@@ -53,7 +54,8 @@ private:
     std::atomic<std::uint64_t> rejectedMidi{0};
     bool standaloneStartup = true; // Standalone state and editor creation use the message thread.
     bool prepared = false;
-    unsigned outputRate = 48000, outputLatency = 2048;
+    unsigned outputRate = 48000;
+    std::atomic<unsigned> outputLatency{2048};
     std::uint64_t outputSample = 0, audioTicket = 0;
 };
 

@@ -5,6 +5,15 @@
 #include <cstdint>
 #include <type_traits>
 namespace d20 {
+// Keep audio delayed by at least one callback so the worker can produce it.
+// A half-block margin and a 10 ms floor cover the Windows low-latency path.
+constexpr unsigned audioPipelineLatency(unsigned sampleRate, unsigned blockSize, bool windows) noexcept {
+    if (!windows)
+        return std::max(2048u, 2u * blockSize);
+    const unsigned minimum = (sampleRate + 99u) / 100u;
+    return std::max(minimum, blockSize + (blockSize + 1u) / 2u);
+}
+
 struct MidiEvent {
     std::uint64_t tick = 0;
     std::uint16_t size = 0,offset=0;

@@ -20,16 +20,22 @@ juce::File standaloneSettingsFile() {
     return options.getDefaultFile();
 }
 }
+namespace {
+d20::Firmware readSessionRoms(const d20::SessionState& state, bool shareConcurrent) {
+    const auto firmware=juce::String::fromUTF8(state.firmwareFolder.c_str());
+    const auto presets=juce::String::fromUTF8(state.presetFolder.c_str());
+    if (!juce::File::isAbsolutePath(firmware) || !juce::File::isAbsolutePath(presets))
+        throw std::runtime_error("Select both ROM folders to restore this session");
+    return d20::loadFirmware(juce::File(firmware), juce::File(presets), shareConcurrent);
+}
+}
 D20Processor::D20Processor() : AudioProcessor(BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true)),
     session([](const d20::SessionState& state) {
-        if (!juce::File::isAbsolutePath(juce::String::fromUTF8(state.firmwareFolder.c_str()))
-            || !juce::File::isAbsolutePath(juce::String::fromUTF8(state.presetFolder.c_str())))
-            throw std::runtime_error("Select both ROM folders to restore this session");
-        return d20::loadFirmware(juce::File(juce::String::fromUTF8(state.firmwareFolder.c_str())),
-                                 juce::File(juce::String::fromUTF8(state.presetFolder.c_str())));
+        return readSessionRoms(state, false);
     }, [](const d20::Firmware& f) -> std::unique_ptr<d20::SoundRenderer> {
         return f.pcm ? std::make_unique<d20::LaRenderer>(f) : nullptr;
-    },10000,[]{return d20::loadRomLocations();},[](const d20::SessionState& state,bool replace){d20::saveRomLocations(state,replace);}) {
+    },10000,[]{return d20::loadRomLocations();},[](const d20::SessionState& state,bool replace){d20::saveRomLocations(state,replace);},
+      [](const d20::SessionState& state){return readSessionRoms(state, true);}) {
     floppies=std::make_shared<FloppyManager>(session);
     tools=std::make_shared<ToolsManager>(session);
     std::weak_ptr<FloppyManager> weak=floppies;
@@ -67,10 +73,18 @@ void D20Processor::prepareToPlay(double hz, int maxBlock) {
     prepared = false; incomingNotes.reset(); streamId = session.startStream();
     try {
         sampleClock.reset(hz);
-        if(hz>192000 || maxBlock>8192) throw std::runtime_error("Dry audio preview supports up to 192 kHz and 8192 frames");
-        outputRate=unsigned(hz);outputSample=0;outputLatency=unsigned(std::max(2048,2*maxBlock));
+        if(hz>192000 || maxBlock<0 || maxBlock>8192) throw std::runtime_error("Dry audio preview supports up to 192 kHz and 8192 frames");
+        outputRate=unsigned(hz);
+        outputSample=0;
+#if JUCE_WINDOWS
+        constexpr bool windowsAudio = true;
+#else
+        constexpr bool windowsAudio = false;
+#endif
+        const auto latency=d20::audioPipelineLatency(outputRate, unsigned(maxBlock), windowsAudio);
+        outputLatency.store(latency,std::memory_order_relaxed);
         midiOutputReserve.ensureSize(32 * 1024);
-        setLatencySamples(int(outputLatency));prepared = true;
+        setLatencySamples(int(latency));prepared = true;
     }
     catch (const std::exception& error) { session.reportError(error.what()); }
 }
@@ -107,11 +121,12 @@ void D20Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffe
         }
         else rejected+=block.count;
         if(rejected) rejectedMidi.fetch_add(rejected,std::memory_order_relaxed);
+        const auto latency=pipelineLatencySamples();
         session.readAudio(audio.getWritePointer(0),audio.getWritePointer(1),unsigned(audio.getNumSamples()),outputSample,
-                          block.generation,streamId,outputLatency);
+                          block.generation,streamId,latency);
         midi.clear();d20::MidiMessage message;
         unsigned midiByteBudget=8192;
-        while(session.readMidi(message,block.generation,streamId,outputSample+unsigned(audio.getNumSamples()),outputLatency,midiByteBudget)) {
+        while(session.readMidi(message,block.generation,streamId,outputSample+unsigned(audio.getNumSamples()),latency,midiByteBudget)) {
             // Transfer the prepared storage once if the host supplied an empty allocation.
             if(!midi.data.getRawDataPointer()) midi.swapWith(midiOutputReserve);
             midi.addEvent(message.data.data(),int(message.size),int(message.sampleStart>outputSample?message.sampleStart-outputSample:0));

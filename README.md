@@ -2,8 +2,8 @@
 
 ![D-20 Emulator standalone app with the front panel, LCD and keyboard visible](docs/images/d20-standalone.png)
 
-An independent, firmware-driven Roland D-20 emulator. **Version 0.1.53 is an
-experimental test build** from the [0.1.53 test branch](https://github.com/rjburrows/D20-Emulator/tree/build/d20-0.1.53-floppy), with Standalone and VST3 builds for macOS/Windows and
+An independent, firmware-driven Roland D-20 emulator. **Version 0.1.54 is an
+experimental test build**, with Standalone and VST3 builds for macOS/Windows and
 an AU build for macOS. The original firmware drives the panel, sound selection,
 MIDI handling and sequencer. The adapter connects it to LA synthesis, optional
 BOSS reverb and modern audio hosts. This preview is intended for personal

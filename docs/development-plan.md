@@ -1,6 +1,6 @@
 # Development plan
 
-**Current build: 0.1.53, experimental preview.** This document retains chronological checkpoints;
+**Current build: 0.1.54, experimental preview.** This document retains chronological checkpoints;
 older “pending” statements apply to their named versions. Current contracts,
 review findings and memory/function cross-references are in
 [the validation audit](validation-audit.md). AU on macOS is also a release target.
@@ -1716,3 +1716,21 @@ physical operations using a simulated drive. The ROM-backed audio test also
 verified MIDI CC64 sustain. The [floppy guide](virtual-floppy-plan.md) covers
 setup, status messages and recovery. See the
 [0.1.53 installer build](https://github.com/rjburrows/D20-Emulator/actions/runs/47499201297).
+
+## Audio response and file reliability (0.1.54)
+
+- Reduced the Windows render pipeline to 15 ms at 48 kHz with a 480-frame
+  callback, and wake the render worker as callbacks arrive. The existing macOS
+  buffer policy remains in use.
+- Added sample rate, callback length, recent render peak and transport recovery
+  counts to diagnostics. The audio worker gathers machine snapshots before
+  taking the publication lock and leaves MIDI capture counts to status readers.
+- Offline rendering waits for a worker completion signal. Concurrent project and
+  startup loads can share verification of the same ROM folders. Explicit relinks
+  still verify the current files independently.
+- Floppy shutdown completes queued image writes. A physical write pending at
+  shutdown is preserved as a recovery image instead of starting a hardware
+  write during teardown.
+- SysEx file import reads and validates raw SysEx and Standard MIDI files in
+  the background. The original firmware receives the extracted frames at the
+  existing paced file-import rate.

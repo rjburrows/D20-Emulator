@@ -20,6 +20,7 @@ public:
     static int keyboardNoteAt(juce::Point<float>);
     bool partActive(unsigned part)const{return part<9&&partActivityUntil[part]>juce::Time::getMillisecondCounterHiRes();}
     std::function<bool(unsigned,bool)> onKeyboard;
+    std::function<void(juce::Point<int>)> onFloppyContextMenu;
 
     void releaseHeldButtons();
     static const juce::String& holdHint();
@@ -65,6 +66,8 @@ private:
     void changeKeyboardNote(int);
     IncomingNotes::Keys incomingKeys;
     d20::MachineSnapshot machine;
+    static juce::Rectangle<int> floppyTrayBounds(){return {21,5,143,265};}
+    static juce::Rectangle<int> floppyDriveBounds(){return {27,229,132,32};}
     static juce::Rectangle<int> keyboardBounds(){return {178,286,1060,132};}
     bool driveLedShown=false;
     double floppyLedUntil=0;

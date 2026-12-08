@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <mutex>
+#include <future>
+#include <map>
 namespace d20 {
 namespace {
 juce::MemoryBlock readExact(const juce::File& file,size_t size){
@@ -129,7 +131,7 @@ std::shared_ptr<const std::vector<Byte>> loadReverbROM(const juce::File& directo
     const auto matches=findRoms(directory,std::array{reverbRom});
     return optionalReverb(directory,matches.front());
 }
-Firmware loadFirmware(const juce::File& directory, const juce::File& presets) {
+static Firmware readFirmware(const juce::File& directory, const juce::File& presets) {
     const auto firmware=findRoms(directory,firmwareRoms);
     for(size_t i=0;i<firmware.size();++i)requireRom(directory,firmwareRoms[i],firmware[i]);
     const auto sounds=findRoms(presets,presetRoms);
@@ -158,4 +160,32 @@ Firmware loadFirmware(const juce::File& directory, const juce::File& presets) {
     std::copy_n(static_cast<const Byte*>(p.getData()), result.presets.size(), result.presets.begin());
     return result;
 }
+Firmware loadFirmware(const juce::File& directory, const juce::File& presets, bool shareConcurrent) {
+    if (!shareConcurrent) return readFirmware(directory, presets);
+
+    using Key = std::pair<juce::String, juce::String>;
+    static std::mutex mutex;
+    static std::map<Key, std::shared_future<Firmware>> reads;
+    const Key key{directory.getFullPathName(), presets.getFullPathName()};
+    std::promise<Firmware> result;
+    auto future = result.get_future().share();
+    bool ownsRead = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        auto [entry, inserted] = reads.try_emplace(key, future);
+        ownsRead = inserted;
+        future = entry->second;
+    }
+    if (ownsRead) {
+        try {
+            result.set_value(readFirmware(directory, presets));
+        } catch (...) {
+            result.set_exception(std::current_exception());
+        }
+        std::lock_guard<std::mutex> lock(mutex);
+        reads.erase(key);
+    }
+    return future.get();
+}
+
 }

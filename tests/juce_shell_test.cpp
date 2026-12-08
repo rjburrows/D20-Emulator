@@ -27,7 +27,6 @@ d20::HostSession::View done(D20Processor& processor, unsigned count) {
     throw std::runtime_error("processor worker timeout");
 }
 #include "keyboard_feedback_test.h"
-#include "sysex_processor_test.h"
 #include "sysex_input_processor_test.h"
 #include "sysex_ports_test.h"
 #include "floppy_processor_test.h"
@@ -41,6 +40,7 @@ struct TemporaryFolder {
     TemporaryFolder() { check(folder.createDirectory().wasOk(), "cannot create loader fixture"); }
     ~TemporaryFolder() { folder.deleteRecursively(); }
 };
+#include "sysex_processor_test.h"
 #include "rom_locations_test.h"
 #include "tools_manager_test.h"
 #include "native_all_test.h"
@@ -245,7 +245,7 @@ void cliProcess() {
     auto echo=command("echo");echo.add(literal);check(d20::runCli(echo,5000)==literal,"CLI arguments interpreted or changed");
     std::cout<<"PASS: CLI output larger than pipe capacity, bounded output/deadline, nonzero exit and literal argument handling.\n";
 }
-void passiveFluxEngineDiscovery() {
+void explicitFluxEngineSelection() {
     d20::HostSession session;
     FloppyManager manager(session);
     const auto settle=[&] {
@@ -255,16 +255,281 @@ void passiveFluxEngineDiscovery() {
             if(!view.busy)return view;
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
-        throw std::runtime_error("FluxEngine discovery/probe timed out");
+        throw std::runtime_error("FluxEngine setup timed out");
     };
-    const auto discovered=settle();
-    check(!discovered.ready && discovered.executable.isEmpty() && discovered.completed==0,
-          "FluxEngine startup ran a probe without selection");
+    const auto initial = settle();
+    check(!initial.ready && initial.executable.isEmpty() && initial.completed == 0
+          && initial.status == "Native File Operations Disabled",
+          "FluxEngine was offered or started without explicit selection");
+    TemporaryFolder temporary;
+    const auto image = temporary.folder.getChildFile("Blank.img");
+    check(manager.create(image), "creation without FluxEngine or mounted media was rejected");
+    auto created = waitForMediaJob(manager, 1);
+    juce::MemoryBlock contents;
+    check(created.status.startsWith("Floppy created") && image.loadFileAsData(contents)
+          && contents.getSize() == d20::FloppyController::imageSize
+          && juce::SHA256(contents).toHexString() == "e41cd816b9c089ee7a27953900a8481db3cda7bc1224dbeb4d398e34991c3cfc",
+          "created image differs from the reference empty D-20 floppy");
+    check(!session.savedState()->floppy, "creating an image unexpectedly mounted media");
+    check(manager.create(image), "duplicate creation did not reach worker");
+    auto duplicate = waitForMediaJob(manager, 2);
+    juce::MemoryBlock after;
+    check(duplicate.status.contains("already exists") && image.loadFileAsData(after) && after == contents,
+          "duplicate creation overwrote or failed to retain the original image");
+
+    check(manager.refresh(image), "refresh request did not reach the worker");
+    const auto blocked = waitForMediaJob(manager, 3);
+    check(blocked.status.contains("Configure FluxEngine") && !session.savedState()->floppy,
+          "unconfigured refresh went past the FluxEngine guard");
+
     const juce::File fixture(D20_CLI_FIXTURE);
     check(manager.locate(fixture,false),"explicit FluxEngine selection rejected");
     const auto selected=settle();
-    check(selected.ready && selected.executable==fixture.getFullPathName() && selected.completed==1,
+    check(selected.ready && selected.executable==fixture.getFullPathName() && selected.completed==4,
           "explicit FluxEngine selection did not run the probe");
+
+    const auto closeImage = temporary.folder.getChildFile("Create and close.img");
+    check(manager.create(closeImage), "could not queue creation before close");
+    manager.stop();
+    check(closeImage.getSize() == d20::FloppyController::imageSize
+          && manager.view().completed == 5, "shutdown discarded a queued image write");
+}
+void physicalFloppyPanelTest(const juce::File& firmware, const juce::File& presets) {
+    TemporaryFolder temporary;
+    const auto folder = temporary.folder;
+    const auto fixture = juce::File(D20_CLI_FIXTURE);
+    const auto executable = folder.getChildFile("physical-cli").withFileExtension(fixture.getFileExtension());
+    check(fixture.copyFileTo(executable) && executable.setExecutePermission(true), "physical CLI fixture copy failed");
+    const auto disk = folder.getChildFile("physical-drive.img");
+    const auto virtualImage = folder.getChildFile("virtual.img");
+    const auto commands = folder.getChildFile("physical-commands.txt");
+    D20Processor processor;
+    check(processor.loadFolders(firmware, presets), "physical test ROM load rejected");
+    done(processor, 1);
+    processor.setNonRealtime(true);
+    processor.prepareToPlay(48000, 2048);
+    juce::AudioBuffer<float> audio(2, 2048);
+    juce::MidiBuffer midi;
+    const auto pump = [&] { processor.processBlock(audio, midi); };
+    auto& manager = *processor.floppies;
+    unsigned job = 0;
+    const auto next = [&] {
+        ++job;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(45);
+        do {
+            const auto view = manager.view();
+            if (!view.busy && view.completed >= job) return view;
+            pump();
+        } while (std::chrono::steady_clock::now() < deadline);
+        throw std::runtime_error("Physical fixture worker timeout at job " + std::to_string(job));
+    };
+    const auto finishInput = [&](std::uint64_t count) {
+        for (unsigned i = 0; i < 128; ++i) {
+            if (processor.session.view().completed >= count) return;
+            pump();
+        }
+        throw std::runtime_error("Physical fixture panel input timeout");
+    };
+    check(manager.create(disk), "physical disk fixture rejected");
+    next();
+    check(disk.copyFileTo(virtualImage) && manager.insert(virtualImage), "virtual image fixture rejected");
+    next();
+    check(manager.locate(executable, false) && next().ready, "physical CLI fixture probe failed");
+    check(manager.selectDrive(1) && next().physicalDrive == 1 && !processor.session.savedState()->floppy,
+          "physical selection did not park the virtual floppy");
+    check(!commands.exists(), "selecting physical mode accessed hardware before a disk command");
+
+    const auto page = [&](const char* name) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(25);
+        while (std::chrono::steady_clock::now() < deadline) {
+            const auto machine = processor.session.view().machine;
+            if (!machine.fault.empty()) throw std::runtime_error(machine.fault);
+            if (machine.lcd.row(0).find(name) == 0) return;
+            pump();
+        }
+        throw std::runtime_error(std::string("Expected disk page ") + name + ", saw " +
+                                 processor.session.view().machine.lcd.row(0));
+    };
+    const auto tap = [&](unsigned row, unsigned column) {
+        const auto count = processor.session.view().completed;
+        check(processor.session.tapPanel(row, column), "native disk panel tap rejected");
+        finishInput(count + 1);
+    };
+    const auto choose = [&](unsigned column) {
+        const auto count = processor.session.view().completed;
+        check(FloppyManager::isDiskSelection(processor.session.view().machine, 4, column)
+              && manager.capturePhysicalForPanel(column), "physical capture rejected");
+        const auto captured = next();
+        check(captured.status.startsWith("Physical floppy captured"), captured.status.toRawUTF8());
+        finishInput(count + 2); // Image mount, then the delayed panel tap.
+        const auto media = processor.session.savedState()->floppy;
+        check(media && media->link && media->link->physicalDrive == 1
+              && juce::String(media->link->physicalCaptureName).endsWith(".img"),
+              "physical capture did not retain its image filename for display");
+    };
+    const auto play = [&] {
+        for (unsigned i = 0; i < 6 && processor.session.view().machine.lcd.row(0).find("Part1") != 0; ++i)
+            tap(0, 0);
+        page("Part1");
+    };
+    const auto save = [&] {
+        tap(0, 6);
+        choose(6);
+        tap(4, 6);
+        tap(4, 5);
+        tap(0, 7);
+        page("Disk Save  Sure?");
+    };
+    const auto verified = [&] {
+        try {
+            const auto result = next();
+            check(result.status.startsWith("Physical floppy write verified"), result.status.toRawUTF8());
+        } catch (...) {
+            const auto state = processor.session.view();
+            std::cerr << "Physical fixture LCD: " << state.machine.lcd.row(0)
+                      << " | " << state.machine.lcd.row(1) << ", writes=" << state.machine.floppyWrites
+                      << ", ticks=" << state.machine.ticks << ", busy=" << state.machine.floppyBusy
+                      << ", status=" << state.floppyMessage << ", commands=" << commands.loadFileAsString() << '\n';
+            throw;
+        }
+    };
+    tap(0, 6);
+    check(folder.getChildFile("bad-sector").replaceWithText("reject"), "bad-sector fixture setup failed");
+    check(manager.capturePhysicalForPanel(7), "bad-sector read request rejected");
+    check(next().status.contains("did not verify all D-20 sectors")
+          && !processor.session.savedState()->floppy, "incomplete read reached the firmware");
+    check(folder.getChildFile("bad-sector").deleteFile() && commands.deleteFile(), "fixture reset failed");
+    play();
+
+    save();
+    tap(0, 7);
+    verified();
+    check(commands.loadFileAsString().removeCharacters("\r") == "read\nread\nwrite\nread\n",
+          "Save did not capture, compare, write and read back");
+    play();
+
+    tap(0, 6);
+    choose(7);
+    page("Disk Load Sure?");
+    tap(0, 7);
+    tap(0, 5);
+    tap(0, 7);
+    page("Complete");
+    check(commands.loadFileAsString().removeCharacters("\r") == "read\nread\nwrite\nread\nread\n",
+          "Load touched the physical write path");
+    play();
+
+    tap(0, 6);
+    tap(3, 7);
+    choose(7);
+    page("DiskDelete Sure?");
+    tap(0, 7);
+    verified();
+    play();
+
+    tap(0, 6);
+    tap(3, 7);
+    choose(6);
+    page("DiskFormat Sure?");
+    tap(0, 7);
+    verified();
+    play();
+
+    save();
+    check(folder.getChildFile("reject-write").replaceWithText("reject"), "could not arm physical write failure");
+    tap(0, 7);
+    const auto failedWrite = next();
+    check(failedWrite.recoveryPending && failedWrite.status.contains("Physical floppy is write-protected"),
+          "write protection was not surfaced or the working image was lost");
+    const auto recovered = folder.getChildFile("Recovered.img");
+    check(manager.saveAs(recovered) && !next().recoveryPending
+          && recovered.getSize() == d20::FloppyController::imageSize, "recovery image not exported");
+    check(manager.selectDrive(-1) && next().physicalDrive == -1 && processor.session.savedState()->floppy
+          && processor.session.savedState()->floppy->path == virtualImage.getFullPathName().toStdString(),
+          "switching back did not restore the parked virtual floppy");
+    std::cout << "PASS: physical Drive 1 routing for Save, Load, Delete and Format, verified writes and recovery.\n";
+}
+
+void floppyStatusAcrossWrappers() {
+    using Wrapper = juce::AudioProcessor;
+    for (auto wrapper : {Wrapper::wrapperType_Standalone, Wrapper::wrapperType_AudioUnit,
+                         Wrapper::wrapperType_VST3}) {
+        TemporaryFolder temporary;
+        Wrapper::setTypeOfNextNewPlugin(wrapper);
+        D20Processor processor;
+        Wrapper::setTypeOfNextNewPlugin(Wrapper::wrapperType_Undefined);
+        check(processor.wrapperType == wrapper, "incorrect floppy editor test wrapper");
+        auto images = std::make_shared<d20::Firmware>();
+        images->main[0x2080] = 0x27;
+        images->main[0x2081] = 0xfe;
+        images->sequencer[0] = 0x18;
+        images->sequencer[1] = 0xfe;
+        check(processor.session.submit(d20::HostSession::Action::Load, images), "floppy editor fixture load rejected");
+        done(processor, 1);
+        auto& manager = *processor.floppies;
+        const auto image = temporary.folder.getChildFile("Tray test.img");
+        check(manager.create(image) && waitForMediaJob(manager, 1).status.startsWith("Floppy created"),
+              "could not create editor floppy fixture");
+        check(manager.insert(image) && waitForMediaJob(manager, 2).status.startsWith("Floppy inserted"),
+              "could not insert editor floppy fixture");
+
+        std::unique_ptr<juce::AudioProcessorEditor> editor(processor.createEditor());
+        auto* menu = dynamic_cast<juce::TextButton*>(editor->findChildWithID("menu.floppy"));
+        auto* dialog = dynamic_cast<SettingsOverlay*>(editor->findChildWithID("settings.dialog"));
+        auto* frontStatus = dynamic_cast<juce::Label*>(editor->findChildWithID("floppy.status"));
+        check(menu && dialog && frontStatus, "floppy status controls missing");
+        auto* message = dynamic_cast<juce::Label*>(dialog->findChildWithID("settings.message"));
+        check(message, "floppy page message label missing");
+        const auto show = [&] {
+            if (dialog->isVisible()) dialog->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
+            menu->onClick();
+        };
+        show();
+        check(frontStatus->getText() == "Floppy Inserted : Tray test.img", "front panel appended mount history");
+        auto* eject = dynamic_cast<juce::TextButton*>(dialog->page(2).findChildWithID("floppy.eject"));
+        check(eject && eject->isEnabled(), "mounted floppy cannot be ejected in the editor");
+        eject->onClick();
+        check(waitForMediaJob(manager, 3).status.isEmpty(), "eject retained a previous worker message");
+        show();
+        check(frontStatus->getText() == "No Floppy Inserted" && message->getText().isEmpty() && !eject->isEnabled(),
+              "ejected floppy retained its previous filename, footer or active controls");
+
+        auto bytes = std::make_shared<const std::vector<d20::Byte>>(d20::FloppyController::imageSize);
+        for (int drive : {0, 1}) {
+            const auto name = "drive:" + juce::String(drive);
+            auto link = std::make_shared<d20::FloppyLink>(d20::FloppyLink{"", drive, "physical-capture.img"});
+            std::future<std::string> mounted;
+            check(processor.session.insertFloppy({bytes, name.toStdString(), true, true, link}, nullptr, &mounted)
+                  && mounted.wait_for(std::chrono::seconds(5)) == std::future_status::ready && mounted.get().empty(),
+                  "physical floppy status fixture mount failed");
+            show();
+            check(frontStatus->getText() == "Floppy Inserted : " + name + " via physical-capture.img",
+                  "incorrect physical capture status");
+        }
+    }
+}
+void floppyContextGesture() {
+    FrontPanel panel;
+    unsigned opened = 0;
+    panel.onFloppyContextMenu = [&](auto) { ++opened; };
+    const auto click = [&](juce::Point<float> position, int modifier) {
+        const auto now = juce::Time::getCurrentTime();
+        panel.mouseDown(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),
+            position, juce::ModifierKeys(modifier), 1, 0, 0, 0, 0,
+            &panel, &panel, now, position, now, 1, false));
+    };
+    for (bool keyboardVisible : {true, false}) {
+        panel.setSize(1260, keyboardVisible ? 420 : 280);
+        panel.setKeyboardVisible(keyboardVisible);
+        const auto before = opened;
+        click({90, 245}, juce::ModifierKeys::leftButtonModifier);
+        click({175, 150}, juce::ModifierKeys::rightButtonModifier);
+        check(opened == before, "context menu opened outside a drive right-click");
+        click({90, 245}, juce::ModifierKeys::rightButtonModifier);
+        click({90, 150}, juce::ModifierKeys::rightButtonModifier);
+        click({28, 12}, juce::ModifierKeys::rightButtonModifier);
+        check(opened == before + 3, "tray and drive right-click failed with keyboard visible or collapsed");
+    }
 }
 void holdGestures() {
     FrontPanel panel;panel.setSize(1260,420);panel.update(d20::MachineSnapshot{},true);
@@ -363,6 +628,7 @@ void editorLifecycle(D20Processor& processor, const juce::File& screenshot = {})
     check(before.ticks == after.ticks && before.lcd.row(0) == after.lcd.row(0), "editor lifecycle changed machine");
 }
 void settingsNavigation(D20Processor& processor,const juce::File& screenshot={}){
+    waitForMediaJob(*processor.floppies, 0);
     const auto before=processor.session.view().machine;
     std::unique_ptr<juce::AudioProcessorEditor> editor(processor.createEditor());
     auto* dialog=dynamic_cast<SettingsOverlay*>(editor->findChildWithID("settings.dialog"));
@@ -371,6 +637,11 @@ void settingsNavigation(D20Processor& processor,const juce::File& screenshot={})
     check(topButtons==4,"main toolbar must contain four menu buttons");
     D20Processor otherProcessor;std::unique_ptr<juce::AudioProcessorEditor> otherEditor(otherProcessor.createEditor());
     auto* otherPanel=otherEditor->findChildWithID("frontPanel");
+    check(!dialog->page(0).findChildWithID("floppy.locate") &&
+          !dialog->page(0).findChildWithID("floppy.fluxStatus") &&
+          dialog->page(2).findChildWithID("floppy.locate") &&
+          dialog->page(2).findChildWithID("floppy.fluxStatus"),
+          "FluxEngine setup belongs on the Floppy page");
     const char* ids[]={"menu.config","menu.sysex","menu.floppy"};
     for(unsigned i=0;i<3;++i){
         auto* button=dynamic_cast<juce::TextButton*>(editor->findChildWithID(ids[i]));check(button&&button->onClick,"missing settings menu");button->onClick();
@@ -379,10 +650,40 @@ void settingsNavigation(D20Processor& processor,const juce::File& screenshot={})
         check(!otherPanel->isCurrentlyBlockedByAnotherModalComponent(),"settings blocked another plug-in instance");
         for(unsigned n=0;n<3;++n)check(dialog->page(n).isVisible()==(n==i),"unrelated settings page is visible");
         for(int n=0;n<dialog->page(i).getNumChildComponents();++n){auto* control=dialog->page(i).getChildComponent(n);check(dialog->page(i).getLocalBounds().contains(control->getBounds()),"settings control extends outside page");}
-        if(i<=1)for(int a=0;a<dialog->page(i).getNumChildComponents();++a)for(int b=a+1;b<dialog->page(i).getNumChildComponents();++b)
-            check(!dialog->page(i).getChildComponent(a)->getBounds().intersects(dialog->page(i).getChildComponent(b)->getBounds()),"Config/SysEx controls overlap");
+        for(int a=0;a<dialog->page(i).getNumChildComponents();++a)for(int b=a+1;b<dialog->page(i).getNumChildComponents();++b)
+            check(!dialog->page(i).getChildComponent(a)->getBounds().intersects(dialog->page(i).getChildComponent(b)->getBounds()),"Settings controls overlap");
         if(i==1){auto* pacing=dynamic_cast<juce::ToggleButton*>(dialog->page(1).findChildWithID("sysex.safePacing"));auto* reset=dynamic_cast<juce::TextButton*>(dialog->page(1).findChildWithID("sysex.resetInput"));
             check(pacing&&reset&&pacing->getToggleState(),"safe SysEx controls missing or unsafe default");pacing->setToggleState(false,juce::dontSendNotification);pacing->onClick();check(!processor.session.view().sysexInput.safePacing&&otherProcessor.session.view().sysexInput.safePacing,"SysEx pacing choice affected another instance");pacing->setToggleState(true,juce::dontSendNotification);pacing->onClick();reset->onClick();check(!processor.session.view().sysexInput.stopped,"Reset input did not clear the adapter error");}
+        if (i == 2) {
+            auto& floppyPage = dialog->page(2);
+            const auto* locate = floppyPage.findChildWithID("floppy.locate");
+            const auto* location = dynamic_cast<juce::Label*>(floppyPage.findChildWithID("floppy.fluxStatus"));
+            check(locate && location, "FluxEngine setup control missing");
+            if (!processor.floppies->view().ready)
+                check(location->getText() == "Native File Operations Disabled", "unconfigured location inferred");
+            for (const auto* id : {"floppy.refresh", "floppy.getFiles", "floppy.putFile", "floppy.showFiles"}) {
+                const auto* action = floppyPage.findChildWithID(id);
+                check(action && action->getY() >= location->getBottom(),
+                      "Native file action appears before FluxEngine configuration");
+            }
+        }
+        if (i == 2 && !processor.session.savedState()->floppy) {
+            const auto controlEnabled = [&](const char* id) {
+                auto* control = dialog->page(i).findChildWithID(id);
+                check(control, id);
+                return control->isEnabled();
+            };
+            if (processor.floppies->view().activitySerial == 0) {
+                auto* status = dynamic_cast<juce::Label*>(editor->findChildWithID("floppy.status"));
+                check(status && status->getText() == "No Floppy Inserted", "empty drive showed a startup action prompt");
+            }
+            check(controlEnabled("floppy.create"), "empty drive prevented creating an image");
+            check(controlEnabled("floppy.insert") == processor.session.view().loaded,
+                  "Insert Floppy did not follow ROM availability");
+            for (const auto* id : {"floppy.eject", "floppy.refresh", "floppy.saveAs",
+                                   "floppy.getFiles", "floppy.putFile", "floppy.showFiles"})
+                check(!controlEnabled(id), id);
+        }
         if(screenshot!=juce::File{}){juce::Image image(juce::Image::RGB,editor->getWidth(),editor->getHeight(),true);juce::Graphics graphics(image);editor->paintEntireComponent(graphics,true);auto file=screenshot.getSiblingFile("settings-"+juce::String(i)+".png");auto stream=file.createOutputStream();check(stream&&juce::PNGImageFormat().writeImageToStream(image,*stream),"settings screenshot failed");}
         check(dialog->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)),"Escape did not close dialog");check(!dialog->isVisible()&&!dialog->isCurrentlyModal(),"settings modal state remained after close");
     }
@@ -399,7 +700,21 @@ void settingsNavigation(D20Processor& processor,const juce::File& screenshot={})
     std::cout<<"PASS: four-button toolbar, asynchronous modal Config/SysEx/Floppy/Tools pages, bounded layouts and Escape cleanup without firmware changes.\n";
 }
 void callback(D20Processor& processor) {
+    check(d20::audioPipelineLatency(44100, 256, true)==441
+          && d20::audioPipelineLatency(48000, 256, true)==480
+          && d20::audioPipelineLatency(48000, 480, true)==720
+          && d20::audioPipelineLatency(48000, 512, true)==768
+          && d20::audioPipelineLatency(48000, 2048, true)==3072
+          && d20::audioPipelineLatency(192000, 256, true)==1920
+          && d20::audioPipelineLatency(48000, 256, false)==2048,
+          "audio pipeline latency budget changed");
     for (const double rate : {44100.0, 48000.0, 96000.0}) {
+        processor.prepareToPlay(rate, 256);
+#if JUCE_WINDOWS
+        check(processor.getLatencySamples()==int(rate)/100, "Windows processor reports incorrect small-buffer latency");
+#else
+        check(processor.getLatencySamples()==2048, "processor reports incorrect small-buffer latency");
+#endif
         processor.prepareToPlay(rate, 1024);
         for (const int size : {1, 64, 511, 1024}) {
             juce::AudioBuffer<float> audio(2, size);
@@ -431,7 +746,7 @@ int main(int argc, char** argv) {
         check(first.getName() == "D-20 Emulator" && first.hasEditor(), "incorrect product identity/editor flag");
         check(first.getTotalNumInputChannels() == 0 && first.getTotalNumOutputChannels() == 2, "unexpected processor buses");
         callback(first); callback(second);
-        passiveFluxEngineDiscovery();holdGestures();keyboardFeedback();panelRepaintCases();
+        explicitFluxEngineSelection();floppyStatusAcrossWrappers();floppyContextGesture();holdGestures();keyboardFeedback();panelRepaintCases();
         versionFooter();editorLifecycle(first); editorLifecycle(second);const auto toolsScreenshot=juce::SystemStats::getEnvironmentVariable("D20_TEST_TOOLS_SCREENSHOT",{});settingsNavigation(first,toolsScreenshot.isEmpty()?juce::File{}:juce::File(toolsScreenshot));
         juce::MemoryBlock empty;
         first.getStateInformation(empty);
@@ -447,6 +762,10 @@ int main(int argc, char** argv) {
         }
         std::cout << "PASS: JUCE processor lifecycle/buses, silent callback at three rates/four block sizes, editor lifecycle and ROM rejection.\n";
         if (argc == 3 || argc == 4) {
+            if (juce::SystemStats::getEnvironmentVariable("D20_TEST_PHYSICAL_ONLY", {}).isNotEmpty()) {
+                physicalFloppyPanelTest(juce::File(argv[1]), juce::File(argv[2]));
+                return 0;
+            }
             auto images = std::make_shared<const d20::Firmware>(d20::loadFirmware(juce::File(argv[1]), juce::File(argv[2])));
             renamedRoms(*images);
             if(juce::SystemStats::getEnvironmentVariable("D20_TEST_SYSEX_INPUT_ONLY",{}).isNotEmpty()){sysexInputProcessor(images);sysexProcessorTest(images);sysexPortsTest(images);return 0;}
@@ -463,7 +782,9 @@ int main(int argc, char** argv) {
                 check(relink.loadFolders(juce::File(argv[1]),juce::File(argv[2])),"ROM retry rejected");check(done(relink,3).romLoadError.empty(),"successful retry retained old error");
                 std::cout<<"PASS: actual processor invalid ROM folder retains working sounds and paths; successful retry clears error.\n";
             }
-            romLocationsTest(juce::File(argv[1]),juce::File(argv[2]));if(juce::SystemStats::getEnvironmentVariable("D20_TEST_ROM_DEFAULTS_ONLY",{}).isNotEmpty())return 0;multiInstanceProcessorTest(juce::File(argv[1]),juce::File(argv[2]));toolsLiveRomTest(images);floppyProcessorTest(images,juce::File(argv[1]),juce::File(argv[2]));sysexProcessorTest(images);sysexPortsTest(images);
+            romLocationsTest(juce::File(argv[1]),juce::File(argv[2]));if(juce::SystemStats::getEnvironmentVariable("D20_TEST_ROM_DEFAULTS_ONLY",{}).isNotEmpty())return 0;
+            physicalFloppyPanelTest(juce::File(argv[1]), juce::File(argv[2]));
+            multiInstanceProcessorTest(juce::File(argv[1]),juce::File(argv[2]));toolsLiveRomTest(images);floppyProcessorTest(images,juce::File(argv[1]),juce::File(argv[2]));sysexProcessorTest(images);sysexPortsTest(images);
             const auto digest = juce::SHA256(images->main.data(), images->main.size()).toHexString();
             check(digest == "283cda5527d3b21cc39093cdcb0f982f0399466585b871b9fa77ac3ae855f2ca", "JUCE loader A/B lane assembly mismatch");
             check(first.loadFolders(juce::File(argv[1]), juce::File(argv[2])), "first load rejected");
