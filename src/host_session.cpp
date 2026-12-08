@@ -287,6 +287,8 @@ bool HostSession::awaitOfflineAudio(std::uint64_t ticket,std::uint64_t gen) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     std::unique_lock<std::mutex> lock(mutex);
     offlineWaiting = true;
+    // Offline callbacks can wake the render worker without a real-time lock constraint.
+    if (processedTicket < ticket) wake.notify_one();
     while (processedTicket < ticket && gen == audioGeneration() && !quitting) {
         const auto now = std::chrono::steady_clock::now();
         if (now >= deadline) break;
