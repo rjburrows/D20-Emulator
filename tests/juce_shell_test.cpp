@@ -26,6 +26,12 @@ d20::HostSession::View done(D20Processor& processor, unsigned count) {
     }
     throw std::runtime_error("processor worker timeout");
 }
+struct TemporaryFolder {
+    juce::File folder = juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("d20-loader-test", "", false);
+    TemporaryFolder() { check(folder.createDirectory().wasOk(), "cannot create loader fixture"); }
+    ~TemporaryFolder() { folder.deleteRecursively(); }
+};
+#include "sysex_processor_test.h"
 #include "keyboard_feedback_test.h"
 #include "sysex_input_processor_test.h"
 #include "sysex_ports_test.h"
@@ -35,12 +41,6 @@ void display(const d20::HostSession::View& view, bool performance) {
     check(view.machine.lcd.row(0) == (performance ? "I-A11 SPLIT C4  " : "Part1      CH 01") &&
           view.machine.lcd.row(1) == (performance ? "<Initial Patch> " : "I-A11:AcouPiano1"), "processor LCD mismatch");
 }
-struct TemporaryFolder {
-    juce::File folder = juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("d20-loader-test", "", false);
-    TemporaryFolder() { check(folder.createDirectory().wasOk(), "cannot create loader fixture"); }
-    ~TemporaryFolder() { folder.deleteRecursively(); }
-};
-#include "sysex_processor_test.h"
 #include "rom_locations_test.h"
 #include "tools_manager_test.h"
 #include "native_all_test.h"

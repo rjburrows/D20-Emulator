@@ -589,7 +589,7 @@ void HostSession::work() {
         savedStateChanged=false;
         auto nextMachine=machine?machine->snapshot():MachineSnapshot{};
         const auto voices=renderer?renderer->voiceDiagnostics():SoundRenderer::VoiceDiagnostics{};
-        std::lock_guard<std::mutex> lock(mutex);
+        std::unique_lock<std::mutex> lock(mutex);
         if(nextSaved)saved = std::move(nextSaved);
         // Recount after CPU work or reset/relink, including preserved machines
         // after failed ROM loads. An in-flight command stays counted until here.
@@ -663,7 +663,9 @@ void HostSession::work() {
             published.peakRenderMicros=std::max(previousRenderPeak,renderWindowPeak);
             if(!failed) processedTicket = audio.ticket;
         }
-        if (offlineWaiting) offlineReady.notify_one();
+        const bool notifyOffline=offlineWaiting;
+        lock.unlock();
+        if (notifyOffline) offlineReady.notify_one();
     };
 
     for (;;) {
