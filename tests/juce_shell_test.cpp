@@ -33,6 +33,15 @@ struct TemporaryFolder {
     TemporaryFolder() { check(folder.createDirectory().wasOk(), "cannot create loader fixture"); }
     ~TemporaryFolder() { folder.deleteRecursively(); }
 };
+juce::File copyCliFixture(const juce::File& folder, const char* name) {
+    const juce::File fixture(D20_CLI_FIXTURE);
+    const auto destination = folder.getChildFile(name).withFileExtension(fixture.getFileExtension());
+    check(fixture.copyFileTo(destination), "could not copy CLI fixture");
+#if !JUCE_WINDOWS
+    check(destination.setExecutePermission(true), "could not make CLI fixture executable");
+#endif
+    return destination;
+}
 #include "sysex_processor_test.h"
 #include "keyboard_feedback_test.h"
 #include "sysex_input_processor_test.h"
@@ -320,9 +329,7 @@ void explicitFluxEngineSelection() {
 void physicalFloppyPanelTest(const juce::File& firmware, const juce::File& presets) {
     TemporaryFolder temporary;
     const auto folder = temporary.folder;
-    const auto fixture = juce::File(D20_CLI_FIXTURE);
-    const auto executable = folder.getChildFile("physical-cli").withFileExtension(fixture.getFileExtension());
-    check(fixture.copyFileTo(executable) && executable.setExecutePermission(true), "physical CLI fixture copy failed");
+    const auto executable = copyCliFixture(folder, "physical-cli");
     const auto disk = folder.getChildFile("physical-drive.img");
     const auto virtualImage = folder.getChildFile("virtual.img");
     const auto commands = folder.getChildFile("physical-commands.txt");

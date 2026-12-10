@@ -136,12 +136,10 @@ void physicalFloppyShutdownPhases() {
         check(session.submit(d20::HostSession::Action::Load, firmware), "shutdown phase fixture load rejected");
         done(processor, 1);
 
-        const auto fixture=juce::File(D20_CLI_FIXTURE);
-        const auto cli=folder.getChildFile("test-cli").withFileExtension(fixture.getFileExtension());
+        const auto cli = copyCliFixture(folder, "test-cli");
         const auto disk=folder.getChildFile("physical-drive.img");
         const auto commands=folder.getChildFile("physical-commands.txt");
         const auto recovery=folder.getChildFile(juce::String::fromUTF8(u8"R\u00e9cup\u00e9ration \u97f3"));
-        check(fixture.copyFileTo(cli) && cli.setExecutePermission(true), "shutdown CLI fixture copy failed");
         FloppyManager manager(session,recovery);
         check(manager.create(disk),"physical phase disk creation rejected");
         waitForMediaJob(manager,1);
