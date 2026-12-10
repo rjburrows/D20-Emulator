@@ -80,6 +80,12 @@ def patch_tree(source, output, expected, fingerprint):
         return ignored
 
     shutil.copytree(source, output, ignore=ignore_copy_entries)
+    array_header = output / 'modules/juce_core/containers/juce_Array.h'
+    write_text(array_header, replace_once(read_text(array_header),
+        '    inline ElementType* getRawDataPointer() noexcept',
+        '    // D-20: inspect preallocated storage without growing it on the audio thread.\n'
+        '    int getStorageCapacity() const noexcept { return values.capacity(); }\n\n'
+        '    inline ElementType* getRawDataPointer() noexcept'))
     basic = output / 'modules/juce_audio_basics/midi'
     path = basic / 'juce_MidiDataConcatenator.h'
     text = replace_class(read_text(path), 'MidiDataConcatenator',

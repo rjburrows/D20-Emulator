@@ -1,9 +1,11 @@
 #pragma once
 #include "session_state.h"
 #include "audio_transport.h"
+#include "worker_wake.h"
 #include "sound_renderer.h"
 #include "panel_controls.h"
 #include "midi_stream.h"
+#include "direct_sysex_output.h"
 #include "sysex_input.h"
 #include <functional>
 #include <condition_variable>
@@ -22,27 +24,34 @@ class HostSession {
 public:
     enum class Action { Load, ColdReset, WarmReset, MultiPerf, Restore, Relink, Defaults, PanelTap, ValueSlider, PanelHoldDown, PanelHoldUp, KeyboardKey, MasterVolume, MidiImport, FloppyInsert, FloppyEject, ToolsSnapshot };
     enum class AudioStatus { Unavailable, Ready, Running };
+    enum class AudioScheduling { NotRequested, WindowsAudio, Unavailable };
     struct View {
         MachineSnapshot machine;
         std::string status = "Select firmware and preset ROM folders";
         SoundRenderer::VoiceDiagnostics voices;
         std::string floppyMessage,romLoadError,romDefaultsMessage;
-        bool romLoading=false, restoringState=false;
+        bool romLoading=false, restoringState=false, physicalFloppyWrite=false;
         // A value of zero means a previous state exists without a save timestamp.
         std::optional<std::int64_t> previousStateTime;
         std::string previousStateFile;
         unsigned masterVolume=1023;
-        unsigned capturedSysexBytes=0,midiOutputErrors=0,queuedSysexFiles=0;
+        unsigned audioSampleRate=0, audioBlockFrames=0, peakRenderMicros=0, peakWaitMicros=0, peakAudioQueue=0, peakRenderedQueue=0, peakMidiQueue=0;
+        std::uint64_t streamBlocks=0, streamUnderrunFrames=0, streamDroppedBlocks=0, streamRecoveries=0;
+        std::uint64_t transportRecoveries=0;
+        unsigned capturedSysexBytes=0,midiOutputErrors=0,directSysexErrors=0,queuedSysexFiles=0;
         SysexInput::View sysexInput;
         bool loaded = false, busy = false, audioReady = false, reverbReady = false;
         AudioStatus audioStatus = AudioStatus::Unavailable;
+        AudioScheduling audioScheduling = AudioScheduling::NotRequested;
         std::uint64_t completed = 0, audioBlocks = 0, transportTicks = 0, droppedBlocks = 0, droppedMidi = 0, underrunFrames = 0;
     };
     using Loader = std::function<Firmware(const SessionState&)>;
+    // A shared loader has process lifetime and identical behavior across instances.
+    using SharedLoader = Firmware (*)(const SessionState&);
     using RendererFactory = std::function<std::unique_ptr<SoundRenderer>(const Firmware&)>;
     using DefaultsReader=std::function<SessionState()>;
     using DefaultsWriter=std::function<void(const SessionState&,bool)>;
-    explicit HostSession(Loader loader = {}, RendererFactory renderer = {}, unsigned romTimeoutMs=10000,DefaultsReader defaultsReader={},DefaultsWriter defaultsWriter={});
+    explicit HostSession(Loader loader = {}, RendererFactory renderer = {}, unsigned romTimeoutMs=10000,DefaultsReader defaultsReader={},DefaultsWriter defaultsWriter={},SharedLoader startupLoader=nullptr);
     ~HostSession();
     HostSession(const HostSession&) = delete;
     HostSession& operator=(const HostSession&) = delete;
@@ -55,17 +64,18 @@ public:
     bool setMasterVolume(unsigned value);
     bool insertFloppy(const FloppyState&, const FloppyState* expected = nullptr,
                       std::future<std::string>* completion = nullptr);
-    bool ejectFloppy();
+    bool ejectFloppy(std::future<std::string>* completion = nullptr);
     void setFloppyWriter(std::function<void(const FloppyState&)>);
 
-    bool importSysex(std::shared_ptr<const std::vector<Byte>>,bool filePacing=true);
+    bool importSysex(std::shared_ptr<const std::vector<Byte>>,bool filePacing=true, std::optional<std::uint64_t> expectedGeneration={});
     bool receiveSysex(const Byte*,unsigned);
     void partialSysex(unsigned);
     void sysexAssemblyError(const std::string&);
     void resetSysexInput();
     void setSafeSysexPacing(bool);
     void sysexSourceChanged();
-    void setSysexOutput(std::function<void(const MidiMessage&)>);
+    void setSysexOutput(DirectSysexOutput::Sink);
+    bool awaitDirectSysexOutput(std::chrono::milliseconds timeout) { return directSysex.awaitDrained(timeout); }
     std::vector<Byte> capturedSysex() const;
     void clearSysexCapture();
     bool readMidi(MidiMessage&,std::uint64_t gen,std::uint64_t stream,std::uint64_t end,unsigned latency,unsigned& byteBudget) noexcept;
@@ -84,18 +94,22 @@ public:
 private:
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
     struct Command { Action action; std::shared_ptr<const Firmware> firmware; std::shared_ptr<const SessionState> saved; unsigned first=0,second=0; std::shared_ptr<const std::vector<Byte>> midi; std::uint64_t romEpoch=0; std::shared_ptr<std::promise<std::shared_ptr<const ToolsMemory>>> snapshot; std::optional<PanelBinding> panelRelease; std::optional<FloppyState> expectedFloppy; std::shared_ptr<std::promise<std::string>> floppyCompletion; };
-    bool input(Action,unsigned,unsigned,const PanelBinding* release=nullptr);
+    bool input(Action,unsigned,unsigned,const PanelBinding* release=nullptr, std::future<std::string>* completion=nullptr);
     void work();
     // Returns true when a transactional relink has already booted the new machine.
     bool applyLifecycleCommand(const Command&,std::unique_ptr<Machine>&,std::unique_ptr<SoundRenderer>&,
                                SessionState&,bool& savedStateChanged,std::string& status);
     std::shared_ptr<const Firmware> loadBounded(const SessionState&,std::uint64_t epoch,SessionState* resolved=nullptr,bool defaults=false,unsigned saveDefaults=0,std::string* warning=nullptr);
     mutable std::mutex mutex;
-    std::condition_variable wake;
+    WorkerWake wake;
+    std::condition_variable offlineReady;
+    bool offlineWaiting = false;
+    std::uint64_t streamUnderrunBase=0, streamDropBase=0, streamRecoveryBase=0;
     std::deque<Command> commands;
     View published;
     bool quitting = false;
     Loader loader;
+    SharedLoader startupLoader;
     RendererFactory rendererFactory;
     unsigned romTimeoutMs;
     DefaultsReader defaultsReader;
@@ -108,7 +122,7 @@ private:
     MidiStream midiReader;std::uint64_t midiReadGeneration=0,midiReadStream=0;
     mutable std::mutex midiMutex;
     std::vector<Byte> sysexCapture;
-    std::function<void(const MidiMessage&)> sysexOutput;
+    DirectSysexOutput directSysex;
     std::function<void(const FloppyState&)> floppyWriter;
     unsigned pendingImportCount=0; // Protected by mutex.
     unsigned pendingKeyboardCount=0; // Commands plus scheduled scanner edges; protected by mutex.
@@ -118,8 +132,9 @@ private:
     RenderedAudio reading{}; // exclusively owned by the audio consumer
     bool readingValid = false;
     std::uint64_t readingGeneration = 0, readingStream = 0, readingOrigin = 0;
-    std::atomic<std::uint64_t> missingFrames{0}, processedTicket{0};
-    std::atomic<bool> transportFault{false}, audioWorkerWaiting{false};
+    std::atomic<std::uint64_t> missingFrames{0};
+    std::uint64_t processedTicket = 0; // Protected by mutex.
+    std::atomic<bool> transportFault{false};
     bool streamRunning=false; // Guarded by mutex.
     std::atomic<std::uint64_t> generation{0}, stream{0}, droppedAudio{0};
     std::thread worker;

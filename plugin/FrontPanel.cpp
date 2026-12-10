@@ -256,7 +256,19 @@ void FrontPanel::changeKeyboardNote(int note){
     if(note>=0&&keyboardReady&&keyboardVisible&&onKeyboard&&onKeyboard(unsigned(note),true))pressedNote=note;
     if(keyboardVisible)repaint(keyboardBounds());
 }
-void FrontPanel::mouseDown(const juce::MouseEvent& e){const int note=keyboardNoteAt(e.position);if(e.mods.isLeftButtonDown()&&keyboardVisible&&keyboardReady&&note>=0){grabKeyboardFocus();keyboardGesture=true;changeKeyboardNote(note);}}
+void FrontPanel::mouseDown(const juce::MouseEvent& e) {
+    if (e.mods.isPopupMenu() && floppyTrayBounds().toFloat().contains(e.position)) {
+        if (onFloppyContextMenu)
+            onFloppyContextMenu(e.getScreenPosition());
+        return;
+    }
+    const int note = keyboardNoteAt(e.position);
+    if (e.mods.isLeftButtonDown() && keyboardVisible && keyboardReady && note >= 0) {
+        grabKeyboardFocus();
+        keyboardGesture = true;
+        changeKeyboardNote(note);
+    }
+}
 void FrontPanel::mouseDrag(const juce::MouseEvent& e){if(keyboardGesture&&e.mods.isLeftButtonDown())changeKeyboardNote(keyboardVisible?keyboardNoteAt(e.position):-1);}
 void FrontPanel::mouseUp(const juce::MouseEvent&){releaseKeyboard();}
 void FrontPanel::paint(juce::Graphics& g) {
@@ -282,7 +294,7 @@ void FrontPanel::paint(juce::Graphics& g) {
         rib.addQuadrilateral(x,59,x+7,59,x+3,210,x-4,210);
         g.setGradientFill(juce::ColourGradient(juce::Colour(0xff555e60),x,59,juce::Colour(0xff1a272c),x+6,210,false)); g.fillPath(rib);
     }
-    gradient(g,{27,229,132,32},juce::Colour(0xff3d484c),juce::Colour(0xff0a1216),2);
+    gradient(g,floppyDriveBounds().toFloat(),juce::Colour(0xff3d484c),juce::Colour(0xff0a1216),2);
     gradient(g,{34,238,117,9},juce::Colour(0xff020709),juce::Colour(0xff445258),1);
     g.setColour(juce::Colour(0xff010405)); g.fillRect(36,239,113,5);
     gradient(g,{122,250,23,5},juce::Colour(0xff566265),juce::Colour(0xff121c20),1);

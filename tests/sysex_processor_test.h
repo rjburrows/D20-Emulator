@@ -1,3 +1,5 @@
+#include "d20_tools.h"
+
 // Exercises the actual processor transport, independently of a DAW wrapper.
 inline std::vector<d20::Byte> sysexPacket(unsigned command,const std::vector<unsigned>& body,unsigned device=0x10){
     std::vector<d20::Byte> p={0xf0,0x41,d20::Byte(device),0x16,d20::Byte(command)};unsigned sum=0;
@@ -30,6 +32,28 @@ inline void sysexProcessorTest(const std::shared_ptr<const d20::Firmware>& image
         file->insert(file->end(),query.begin(),query.end());
         check(file->size()>4096&&destination.session.importSysex(file),"large framed file import rejected");
         const auto imported=run(destination,600);check(imported.size()==1&&imported[0]==finalWrite,"paced file import lost/corrupted bytes");
+        // A Standard MIDI file carries the DT1 change and readback, with a note to skip.
+        d20::tools::Bytes track{0, 0x90, 60, 100};
+        for (const auto* packet : {&write, &query}) {
+            track.insert(track.end(), {0, 0xf0, d20::Byte(packet->size()-1)});
+            track.insert(track.end(), packet->begin()+1, packet->end());
+        }
+        track.insert(track.end(), {0, 0xff, 0x2f, 0});
+        d20::tools::Bytes midiFile{'M','T','h','d',0,0,0,6,0,0,0,1,0,96,
+                                   'M','T','r','k',0,0,0,d20::Byte(track.size())};
+        midiFile.insert(midiFile.end(), track.begin(), track.end());
+        TemporaryFolder files;
+        const auto midiPath=files.folder.getChildFile("individual patch.MID");
+        check(midiPath.replaceWithData(midiFile.data(),midiFile.size()),"could not write MIDI test file");
+        check(destination.tools->importSysexFile(midiPath),"MIDI file background import could not start");
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        auto importedFile=destination.tools->sysexFileView();
+        while (importedFile.busy && std::chrono::steady_clock::now()<deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            importedFile=destination.tools->sysexFileView();
+        }
+        check(!importedFile.busy&&importedFile.accepted,"MIDI file background import rejected");
+        check(run(destination,100)==replies,"imported MIDI file did not change firmware data");
         const auto v=destination.session.view();check(v.machine.midiRxOverruns==0&&v.droppedMidi==0&&v.droppedBlocks==0&&v.midiOutputErrors==0&&v.underrunFrames==0&&destination.session.audioGeneration()==gen,"SysEx caused overflow, underrun or stream reset");
         check(!destination.session.importSysex(std::make_shared<const std::vector<d20::Byte>>(std::initializer_list<d20::Byte>{0xf0,0x41})),"truncated file accepted");
         source.releaseResources();destination.releaseResources();

@@ -15,6 +15,7 @@ public:
         }
         addAndMakeVisible(closeButton);closeButton.onClick=[this]{onClose();};
         closeButton.setComponentID("settings.close");
+        message.setComponentID("settings.message");
         addAndMakeVisible(message);message.setColour(juce::Label::textColourId,juce::Colour(0xff9ccfc2));
         message.setJustificationType(juce::Justification::topLeft);message.setMinimumHorizontalScale(1.0f);
     }

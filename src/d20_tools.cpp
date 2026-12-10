@@ -1,5 +1,6 @@
 #include "d20_tools.h"
 #include "tools_sha256.h"
+#include "midi_stream.h"
 #include <algorithm>
 #include <array>
 #include <sstream>
@@ -51,23 +52,105 @@ struct Reader {
     unsigned vlq(){unsigned r=0;for(unsigned i=0;i<4;++i){unsigned c=byte();r=(r<<7)|(c&127);if(!(c&128))return r;}throw std::runtime_error("MIDI VLQ exceeds four bytes");}
     Bytes take(unsigned n){need(n<=end-at,"MIDI event exceeds track");auto r=slice(b,at,n);at+=n;return r;}
 };
-std::vector<Bytes> midiFrames(const Bytes& b,Cancel cancel){
-    Reader r{b,0,unsigned(b.size())};need(r.be(4)==0x4d546864,"Not a Standard MIDI file");auto header=r.be(4);need(header>=6&&header<=r.end-r.at,"Invalid MIDI header");auto fmt=r.be(2),tracks=r.be(2),division=r.be(2);need(fmt<=2&&tracks&&division,"Invalid MIDI header fields");r.take(header-6);
-    std::vector<Bytes> result;unsigned events=0;
-    for(unsigned t=0;t<tracks;++t){checkpoint(cancel);need(r.be(4)==0x4d54726b,"Missing MIDI track");auto size=r.be(4);need(size<=r.end-r.at,"MIDI track exceeds file");Reader tr{b,r.at,r.at+size};r.at+=size;unsigned running=0;Bytes partial;
-        while(tr.at<tr.end){need(++events<=1000000,"MIDI event limit exceeded");tr.vlq();unsigned status=tr.byte(),first=256;if(status<128){need(running!=0,"MIDI running status without status");first=status;status=running;}
-            if(status==0xff){need(partial.empty(),"Unfinished SysEx before MIDI meta event");running=0;tr.byte();auto n=tr.vlq();tr.take(n);}
-            else if(status==0xf0||status==0xf7){running=0;auto n=tr.vlq();auto payload=tr.take(n);if(status==0xf0){need(partial.empty(),"Nested MIDI SysEx");partial.push_back(0xf0);}else if(partial.empty()){need(!payload.empty()&&payload.front()==0xf0,"Unsupported escaped MIDI event");}
-                partial.insert(partial.end(),payload.begin(),payload.end());need(partial.size()<=1048576,"MIDI SysEx exceeds 1 MiB");if(!partial.empty()&&partial.back()==0xf7){result.push_back(std::move(partial));partial.clear();}}
-            else{need(status>=0x80&&status<0xf0&&partial.empty(),"Unsupported MIDI status");running=status;unsigned count=(status&0xe0)==0xc0?1:2;if(first!=256)--count;while(count--)need(tr.byte()<128,"Non-seven-bit MIDI data");}
-        }need(partial.empty(),"Incomplete MIDI SysEx at end of track");
-    }need(r.at==r.end,"Trailing bytes after MIDI tracks");return result;
+std::vector<Bytes> midiFrames(const Bytes& bytes, Cancel cancel, bool allowLegacyPadding = false) {
+    Reader file{bytes, 0, unsigned(bytes.size())};
+    need(file.be(4) == 0x4d546864, "Not a Standard MIDI file");
+    const auto header = file.be(4);
+    need(header >= 6 && header <= file.end - file.at, "Invalid MIDI header");
+    const auto format = file.be(2), trackCount = file.be(2), division = file.be(2);
+    need(format <= 2 && trackCount && division, "Invalid MIDI header fields");
+    file.at += header - 6;
+
+    struct TimedFrame { std::uint64_t tick; Bytes bytes; };
+    std::vector<TimedFrame> frames;
+    unsigned events = 0;
+    bool endedAllTracks = true;
+    for (unsigned index = 0; index < trackCount; ++index) {
+        checkpoint(cancel);
+        need(file.be(4) == 0x4d54726b, "Missing MIDI track");
+        const auto size = file.be(4);
+        need(size <= file.end - file.at, "MIDI track exceeds file");
+        Reader track{bytes, file.at, file.at + size};
+        file.at += size;
+        unsigned running = 0;
+        Bytes partial;
+        std::uint64_t tick = 0, frameTick = 0;
+        bool endedTrack = false;
+
+        while (track.at < track.end) {
+            need(++events <= 1000000, "MIDI event limit exceeded");
+            tick += track.vlq();
+            auto status = track.byte();
+            const bool hasRunningData = status < 128;
+            if (hasRunningData) {
+                need(running != 0, "MIDI running status without status");
+                status = running;
+            }
+            if (status == 0xff) {
+                need(partial.empty(), "Unfinished SysEx before MIDI meta event");
+                running = 0;
+                const auto type = track.byte();
+                const auto length = track.vlq();
+                need(length <= track.end - track.at, "MIDI event exceeds track");
+                track.at += length;
+                endedTrack = type == 0x2f && length == 0 && track.at == track.end;
+            } else if (status == 0xf0 || status == 0xf7) {
+                running = 0;
+                const auto length = track.vlq();
+                auto payload = track.take(length);
+                if (partial.empty()) frameTick = tick;
+                if (status == 0xf0) {
+                    need(partial.empty(), "Nested MIDI SysEx");
+                    partial.push_back(0xf0);
+                } else if (partial.empty()) {
+                    need(!payload.empty() && payload.front() == 0xf0, "Unsupported escaped MIDI event");
+                }
+                partial.insert(partial.end(), payload.begin(), payload.end());
+                need(partial.size() <= 1048576, "MIDI SysEx exceeds 1 MiB");
+                if (!partial.empty() && partial.back() == 0xf7) {
+                    frames.push_back({frameTick, std::move(partial)});
+                    partial.clear();
+                }
+            } else {
+                need(status >= 0x80 && status < 0xf0 && partial.empty(), "Unsupported MIDI status");
+                running = status;
+                unsigned count = (status & 0xe0) == 0xc0 ? 1 : 2;
+                if (hasRunningData) --count;
+                while (count--) need(track.byte() < 128, "Non-seven-bit MIDI data");
+            }
+        }
+        need(partial.empty(), "Incomplete MIDI SysEx at end of track");
+        endedAllTracks &= endedTrack;
+    }
+
+    // Legacy disk copies can retain unused bytes through the next 1 KiB block.
+    const bool blockPadding = allowLegacyPadding && endedAllTracks
+        && bytes.size() % 1024 == 0 && file.end - file.at < 1024;
+    need(file.at == file.end || blockPadding, "Trailing bytes after MIDI tracks");
+    if (format == 1)
+        std::stable_sort(frames.begin(), frames.end(),
+                         [](const auto& a, const auto& b) { return a.tick < b.tick; });
+    std::vector<Bytes> result;
+    result.reserve(frames.size());
+    for (auto& frame : frames) result.push_back(std::move(frame.bytes));
+    return result;
 }
 void frames(Document& d,const std::vector<Bytes>& packets,Cancel cancel){int device=-1;unsigned found=0;for(const auto& p:packets){checkpoint(cancel);if(p.size()<5||p[1]!=0x41||p[3]!=0x16||p[4]!=0x12)continue;
     need(p.size()>=11&&p.front()==0xf0&&p.back()==0xf7,"Malformed Roland DT1 frame");unsigned sum=0;for(unsigned i=1;i+1<p.size();++i){need(p[i]<128,"Non-seven-bit DT1 data");if(i>=5)sum+=p[i];}need(!(sum&127),"Roland DT1 checksum mismatch");need(device==-1||device==p[2],"Mixed SysEx device IDs");device=p[2];put(d,p[5],unsigned(p[6])*128+p[7],slice(p,8,unsigned(p.size())-10));++found;
     }need(found!=0,"No valid D-20 DT1 data found; musical MIDI files contain no sound backup");
 }
 std::vector<Bytes> syxFrames(const Bytes& b){std::vector<Bytes> result;unsigned pos=0;while(pos<b.size()){auto c=b[pos];if(c==0||c==9||c==10||c==13||c==32){++pos;continue;}need(c==0xf0,"Unexpected bytes outside SysEx frame");unsigned end=pos+1;while(end<b.size()&&b[end]!=0xf7){need(b[end]<128,"Status byte inside SysEx file frame");++end;}need(end<b.size(),"Unterminated SysEx frame");result.push_back(slice(b,pos,end-pos+1));pos=end+1;}return result;}
+}
+Bytes midiSysexForImport(const Bytes& file) {
+    need(!file.empty() && file.size() <= 1048576, "MIDI import requires a file of 1 MiB or less");
+    const auto packets = midiFrames(file, {}, true);
+    need(!packets.empty(), "MIDI file contains no SysEx messages");
+    Bytes bytes;
+    bytes.reserve(file.size());
+    for (const auto& packet : packets)
+        bytes.insert(bytes.end(), packet.begin(), packet.end());
+    need(d20::validSysexFile(bytes), "MIDI file contains invalid or oversized SysEx frames");
+    return bytes;
 }
 bool Area::complete(unsigned offset,unsigned count)const{return offset<=data.size()&&count<=data.size()-offset&&std::all_of(present.begin()+offset,present.begin()+offset+count,[](auto c){return c!=0;});}
 unsigned Area::coverage()const{return unsigned(std::count(present.begin(),present.end(),1));}

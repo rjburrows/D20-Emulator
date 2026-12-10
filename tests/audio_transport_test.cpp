@@ -22,6 +22,9 @@ int main() {
     d20::SpscRing<unsigned, 3> small; unsigned out;
     check(!small.pop(out) && small.push(1) && small.push(2) && !small.push(3), "ring capacity/empty behavior");
     check(small.pop(out) && out == 1 && small.push(3) && small.pop(out) && out == 2 && small.pop(out) && out == 3, "ring wrap/order");
+    check(!d20::preferQueuedAudio(0,false) && !d20::preferQueuedAudio(1,false)
+          && d20::preferQueuedAudio(2,false) && !d20::preferQueuedAudio(8,true),
+          "audio backlog policy must alternate with controls without reordering ordinary single-block work");
     d20::SpscRing<unsigned, 257> concurrent;
     std::thread producer([&] { for (unsigned i = 0; i < 100000; ++i) while (!concurrent.push(i)) std::this_thread::yield(); });
     for (unsigned i = 0; i < 100000; ++i) { while (!concurrent.pop(out)) std::this_thread::yield(); check(out == i, "SPSC concurrent ordering"); }

@@ -18,7 +18,8 @@ struct LinkedMachine {
     ReverbBridge reverb;
     MasterTuneBridge masterTune;
     ReserveBridge reserves;
-    Firmware firmware;
+    std::shared_ptr<const Firmware> firmwareOwner;
+    const Firmware& firmware;
     MainBoard main;
     SequencerBoard sequencer;
     std::deque<Byte> toSequencer;
@@ -37,7 +38,11 @@ struct LinkedMachine {
     std::function<void(std::uint64_t,Byte)> midiOut;
     LinkedMachine(const Firmware& images, const BatteryRam* retained = nullptr, bool lowBattery = false,
                   std::function<void(const char*, const std::string&, Address)> events = {})
-        : firmware(images), main{firmware.main, true}, sequencer{firmware.sequencer, true}, onEvent(std::move(events)) {
+        : LinkedMachine(std::make_shared<const Firmware>(images), retained, lowBattery, std::move(events)) {}
+    LinkedMachine(std::shared_ptr<const Firmware> images, const BatteryRam* retained = nullptr,
+                  bool lowBattery = false, std::function<void(const char*, const std::string&, Address)> events = {})
+        : firmwareOwner(std::move(images)), firmware(*firmwareOwner),
+          main{firmware.main, true}, sequencer{firmware.sequencer, true}, onEvent(std::move(events)) {
         main.presets = &firmware.presets;
         if (retained) main.batteryRam = *retained;
         if (lowBattery) main.batteryAdc = 409; // 2 V, below the ROM threshold.

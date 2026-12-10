@@ -1,6 +1,6 @@
 # Virtual floppy operation
 
-This guide covers the [0.1.53 test build](https://github.com/rjburrows/D20-Emulator/actions/runs/47499201297).
+The physical-drive features were introduced in 0.1.53.
 
 Open **Floppy** in the toolbar or right-click anywhere on the front-panel
 floppy tray and drive. Both menus
@@ -99,8 +99,19 @@ verification failures from the physical drive appear on the emulator's Floppy
 page. If the drive reports write protection during a write, the status says
 **Physical floppy is write-protected**. The firmware's **Complete** message
 ends its work on the captured image. Wait for **Physical floppy write verified**
-to confirm the hardware operation. If the write fails, use **Save Recovery
-Image…** to save the working image as an independent `.img` before retrying.
+to confirm the hardware operation. The emulator saves an independent recovery
+image before starting the write and removes that copy after successful
+verification. On failure it displays the recovery filename. Use **Open Recovery
+Folder** to find the image or **Save Recovery Image…** to save a copy elsewhere.
+If automatic recovery fails, save the working image before closing the app or
+plug-in. Closing cancels physical reads and gives an active write two seconds
+to finish. An interrupted write or verification leaves the disk unverified
+and keeps the recovery image.
+
+On normal shutdown, the worker finishes queued virtual-image writes. It
+preserves an unstarted physical write or unsaved physical recovery image as
+a uniquely named file in the `Floppy Recovery` folder beside the FluxEngine
+preferences in the emulator's application-data directory.
 
 Physical mode is selected per instance for the current session. Loading a
 saved project never selects or writes to a physical drive by itself. Physical

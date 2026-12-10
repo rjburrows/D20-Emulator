@@ -1,4 +1,5 @@
 #pragma once
+#include <string_view>
 #include "floppy_controller.h"
 
 #include <array>
@@ -148,10 +149,11 @@ public:
         return enabled_==other.enabled_&&display_==other.display_&&characterRam_==other.characterRam_;
     }
 
-    std::string row(unsigned index) const {
-        return enabled_ ? std::string(display_.data() + 0x40 * index, 16)
-                        : std::string(16, ' ');
+    std::string_view rowView(unsigned index) const noexcept {
+        return enabled_ && index < 2 ? std::string_view(display_.data() + 0x40 * index, 16)
+                                     : std::string_view("                ");
     }
+    std::string row(unsigned index) const { return std::string(rowView(index)); }
 
 private:
     std::array<char, 128> display_{};

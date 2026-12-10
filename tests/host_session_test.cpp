@@ -1,4 +1,5 @@
 #include "host_session.h"
+#include <algorithm>
 #include <chrono>
 #include <iostream>
 #include <stdexcept>
@@ -27,6 +28,122 @@ public:
     }
 };
 #include "sysex_input_host_test.h"
+void directSysexBackPressure() {
+    std::promise<void> started;
+    auto entered=started.get_future();
+    std::promise<void> release;
+    auto resume=release.get_future().share();
+    std::vector<unsigned> values;
+    d20::DirectSysexOutput output;
+    struct Unblock {
+        std::promise<void>& release;
+        bool pending=true;
+        ~Unblock() { if (pending) release.set_value(); }
+    } unblock{release};
+    output.setSink([&](const d20::MidiMessage& message) {
+        if (values.empty()) {
+            started.set_value();
+            resume.wait();
+        }
+        values.push_back(message.data[2]);
+    });
+    d20::MidiMessage packet;
+    packet.size=4;
+    packet.data[0]=0xf0;
+    packet.data[1]=0x7d;
+    packet.data[3]=0xf7;
+    output.enqueue(packet);
+    check(entered.wait_for(std::chrono::seconds(5))==std::future_status::ready,"direct output worker did not start");
+    for (unsigned i=1;i<=66;++i) {
+        packet.data[2]=d20::Byte(i);
+        output.enqueue(packet);
+    }
+    check(output.errorCount()==2,"blocked sender did not bound and report overflow");
+    release.set_value();
+    unblock.pending=false;
+    check(output.awaitDrained(std::chrono::seconds(5)) && values.size()==65,"direct output did not drain");
+    for (unsigned i=0;i<values.size();++i) check(values[i]==i,"direct output reordered messages");
+    output.setSink([](const auto&) { throw std::runtime_error("simulated driver failure"); });
+    output.enqueue(packet);
+    check(output.awaitDrained(std::chrono::seconds(5)) && output.errorCount()==3,"direct output lost driver error");
+}
+void directSysexPortSwitch() {
+    auto images=std::make_shared<d20::Firmware>();
+    images->main[0x2080]=0x27;
+    images->main[0x2081]=0xfe;
+    // Echo the MIDI UART through the same handler used by original firmware.
+    const d20::Byte echo[]{
+        0xf3,0x3e,0x18,0xed,0x39,0x38,0x3e,0x88,0xed,0x39,0x3a,0x3e,0x40,0xed,0x39,0,
+        0xed,0x38,4,0xe6,0x80,0xca,16,0,0xed,0x38,8,0x4f,
+        0xed,0x38,4,0xe6,2,0xca,28,0,0x79,0xed,0x39,6,0xc3,16,0
+    };
+    std::copy(std::begin(echo),std::end(echo),images->sequencer.begin());
+    std::promise<void> started, release;
+    auto entered=started.get_future();
+    auto resume=release.get_future().share();
+    std::vector<unsigned> replacementMessages;
+    d20::HostSession host({},[] (const auto&) { return std::make_unique<RampRenderer>(); });
+    struct UnblockOnExit {
+        std::promise<void>& signal;
+        bool pending=true;
+        ~UnblockOnExit() { if (pending) signal.set_value(); }
+    } unblock{release};
+    check(host.submit(d20::HostSession::Action::Load,images),"echo firmware load rejected");
+    finished(host,1);
+    host.setSysexOutput([&](const auto&) {
+        started.set_value();
+        resume.wait();
+        throw std::runtime_error("old MIDI port failed after reselect");
+    });
+    const auto generation=host.audioGeneration();
+    const auto stream=host.startStream();
+    unsigned sample=0;
+    std::uint64_t ticket=0;
+    const auto renderPacket=[&](d20::Byte marker) {
+        d20::AudioBlock block;
+        block.generation=generation;
+        block.stream=stream;
+        block.ticket=++ticket;
+        block.sampleRate=48000;
+        block.samples=480;
+        block.sampleStart=sample;
+        block.start=250ull*sample;
+        block.end=250ull*(sample+block.samples);
+        block.count=1;
+        block.byteCount=4;
+        block.events[0].size=4;
+        block.events[0].tick=block.start;
+        const d20::Byte packet[]{0xf0,0x7d,marker,0xf7};
+        std::copy(std::begin(packet),std::end(packet),block.bytes.begin());
+        check(host.enqueueAudio(block) && host.awaitOfflineAudio(ticket,generation),
+              "a blocked MIDI port stalled audio rendering");
+        std::array<float,480> left{},right{};
+        host.readAudio(left.data(),right.data(),block.samples,sample,generation,stream,0);
+        check(left.back()>0 && right.back()<0,"rendered audio missing during MIDI port change");
+        sample+=block.samples;
+    };
+    renderPacket(1);
+    check(entered.wait_for(std::chrono::seconds(5))==std::future_status::ready,"old MIDI port did not start sending");
+    renderPacket(2);
+    check(host.capturedSysex().size()==8 && !host.awaitDirectSysexOutput(std::chrono::milliseconds(0)),
+          "old port was not blocked with a second complete message queued");
+    host.setSysexOutput([&](const d20::MidiMessage& message) {
+        replacementMessages.push_back(message.data[2]);
+    });
+    renderPacket(3);
+    release.set_value();
+    unblock.pending=false;
+    check(host.awaitDirectSysexOutput(std::chrono::seconds(5)),"replacement MIDI port did not drain");
+    renderPacket(4);
+    check(host.awaitDirectSysexOutput(std::chrono::seconds(5)) &&
+          replacementMessages==std::vector<unsigned>{3,4},
+          "old packets crossed to the new port or an old failure interrupted it");
+    const auto view=host.view();
+    check(view.directSysexErrors==2 && view.underrunFrames==0 && view.droppedBlocks==0 &&
+          host.audioGeneration()==generation,"port switch lost diagnostics or reset audio");
+    std::cout<<"PASS: blocked direct MIDI output survives port replacement without stalling audio.\n";
+}
+
 void keyboardPressure(const std::shared_ptr<const d20::Firmware>& images){
     d20::HostSession host({},[](const auto&){return std::make_unique<RampRenderer>();});
     check(host.submit(d20::HostSession::Action::Load,images),"keyboard pressure load rejected");finished(host,1);
@@ -77,6 +194,85 @@ void outputTransport(const std::shared_ptr<const d20::Firmware>& images) {
     l.fill(0);r.fill(0);host.readAudio(l.data(),r.data(),16,64,gen,newStream,32);
     for(float v:l)check(v==0,"failed stream emitted audio");
 }
+void stalledAudioAndDeviceRestart(const std::shared_ptr<const d20::Firmware>& images) {
+    std::promise<void> rendering;
+    auto entered = rendering.get_future();
+    std::promise<void> release;
+    auto resume = release.get_future().share();
+    class StalledRenderer final : public d20::SoundRenderer {
+    public:
+        StalledRenderer(std::promise<void>& started, std::shared_future<void> resume)
+            : started(started), resume(std::move(resume)) {}
+        void voice(const d20::VoiceEvent&) override {}
+        void silence() override {}
+        void setSampleRate(unsigned sampleRate) override { rate = sampleRate; }
+        void render(float* output, unsigned frames) override {
+            if (!blocked) {
+                blocked = true;
+                started.set_value();
+                check(resume.wait_for(std::chrono::seconds(10)) == std::future_status::ready,
+                      "test did not release the stalled renderer");
+            }
+            std::fill_n(output, frames * 2, rate == 48000 ? 0.25f : 0.5f);
+        }
+    private:
+        std::promise<void>& started;
+        std::shared_future<void> resume;
+        unsigned rate = 0;
+        bool blocked = false;
+    };
+    d20::HostSession host({}, [&](const auto&) { return std::make_unique<StalledRenderer>(rendering, resume); });
+    struct ReleaseRenderer {
+        std::promise<void>& signal;
+        ~ReleaseRenderer() { if (pending) signal.set_value(); }
+        bool pending = true;
+    } guard{release};
+    check(host.submit(d20::HostSession::Action::Load, images), "stalled renderer load rejected");
+    finished(host, 1);
+    const auto generation = host.audioGeneration();
+    const auto oldStream = host.startStream();
+    d20::AudioBlock block;
+    block.generation = generation;
+    block.stream = oldStream;
+    block.ticket = 1;
+    block.sampleRate = 48000;
+    block.samples = 480;
+    block.end = 120000;
+    check(host.enqueueAudio(block), "480-frame callback was rejected");
+    check(entered.wait_for(std::chrono::seconds(5)) == std::future_status::ready,
+          "first callback did not wake the renderer");
+
+    std::array<float, 480> left{}, right{};
+    host.readAudio(left.data(), right.data(), 480, 0, generation, oldStream, 720);
+    check(host.view().underrunFrames == 0, "pipeline priming counted as an underrun");
+    host.readAudio(left.data(), right.data(), 480, 480, generation, oldStream, 720);
+    check(host.view().underrunFrames == 240 && host.view().droppedBlocks == 0
+          && left.back() == 0 && right.back() == 0, "stalled output did not report exactly 240 silent frames");
+
+    host.startStream(false);
+    const auto newStream = host.startStream();
+    check(!host.enqueueAudio(block), "obsolete device callback was accepted");
+    release.set_value();
+    guard.pending = false;
+
+    block.stream = newStream;
+    block.ticket = 2;
+    block.sampleRate = 96000;
+    block.samples = 256;
+    block.end = 32000;
+    check(host.enqueueAudio(block) && host.awaitOfflineAudio(block.ticket, generation),
+          "changed audio device settings did not resume rendering");
+    host.readAudio(left.data(), right.data(), 256, 0, generation, newStream, 0);
+    check(std::all_of(left.begin(), left.begin() + 256, [](float value) { return value == 0.5f; })
+          && std::equal(left.begin(), left.begin() + 256, right.begin()),
+          "device restart delivered stale audio or failed to switch sample rate");
+    const auto view = host.view();
+    check(view.underrunFrames == 240 && view.droppedBlocks == 1 && view.transportRecoveries == 0
+          && view.streamBlocks == 1 && view.streamUnderrunFrames == 0 && view.streamDroppedBlocks == 1
+          && view.peakAudioQueue == 1
+          && host.audioGeneration() == generation, "device restart altered underrun or recovery diagnostics");
+    std::cout << "PASS: stalled audio counts missing frames and a device stream restart discards obsolete audio.\n";
+}
 void overflowRecovery(const std::shared_ptr<const d20::Firmware>& images) {
     d20::HostSession host([images](const auto&){return *images;},[](const auto&){return std::make_unique<RampRenderer>();});
     auto saved=std::make_shared<d20::SessionState>();auto battery=std::make_shared<d20::BatteryRam>();(*battery)[100]=73;saved->battery=battery;
@@ -93,7 +289,7 @@ void overflowRecovery(const std::shared_ptr<const d20::Firmware>& images) {
     d20::AudioBlock p;p.generation=recovered;p.stream=stream;p.ticket=1000;p.sampleRate=32000;p.samples=256;p.sampleStart=(block+1)*256;p.start=(block+1)*96000;p.end=p.start+96000;
     check(host.enqueueAudio(p)&&host.awaitOfflineAudio(1000,recovered),"recovered transport rejected playback");
     host.readAudio(left.data(),right.data(),256,p.sampleStart,recovered,stream,0);
-    check(left[0]>0&&host.view().machine.fault.empty()&&host.savedState()->battery->at(100)==73,"automatic recovery lost audio or saved sound RAM");
+    check(left[0]>0&&host.view().transportRecoveries==1&&host.view().machine.fault.empty()&&host.savedState()->battery->at(100)==73,"automatic recovery lost audio or saved sound RAM");
     std::cout<<"PASS: host suspension/output-queue exhaustion automatically resumes playback without resetting retained RAM.\n";
 }
 void livePanel(const std::shared_ptr<const d20::Firmware>& images) {
@@ -234,7 +430,9 @@ int main() {
     packet.stream = streaming.startStream();
     check(streaming.submit(d20::HostSession::Action::ColdReset), "stream reset rejected");
     check(!streaming.enqueueAudio(packet), "pre-reset audio generation accepted"); finished(streaming, 2);
-    outputTransport(good);overflowRecovery(good);livePanel(good);largeOutputBlock(good);timelineRecovery(good);keyboardPressure(good);sysexInputHost();
+    directSysexBackPressure();
+    directSysexPortSwitch();
+    outputTransport(good);stalledAudioAndDeviceRestart(good);overflowRecovery(good);livePanel(good);largeOutputBlock(good);timelineRecovery(good);keyboardPressure(good);sysexInputHost();
     std::cout << "PASS: timestamped stereo output, fixed latency, offline waits, restart isolation and failure muting.\n";
     std::cout << "PASS: host worker lifecycle, command order, ROM requirements, fault reporting, copied snapshots and isolation.\n";
 }

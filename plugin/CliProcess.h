@@ -5,22 +5,38 @@
 #include <condition_variable>
 #include <mutex>
 #include <thread>
+#include <functional>
 #include <stdexcept>
 
 namespace d20 {
 // Worker-only. Drain stdout/stderr while the child runs: waiting for exit
 // first can deadlock when its pipe fills. A watchdog bounds blocked reads.
-inline juce::String runCli(const juce::StringArray& command,int timeoutMs) {
+using CliStart = std::function<bool(juce::ChildProcess&, const juce::StringArray&)>;
+inline juce::String runCli(const juce::StringArray& command,int timeoutMs,
+                           const std::function<bool()>& cancelled = {}, const CliStart& start = {}) {
+    if (cancelled && cancelled()) throw std::runtime_error("FluxEngine operation interrupted");
     juce::ChildProcess child;
-    if(!child.start(command))throw std::runtime_error("Could not start FluxEngine CLI");
+    if(!(start ? start(child,command) : child.start(command)))throw std::runtime_error("Could not start FluxEngine CLI");
     std::mutex mutex;std::condition_variable wake;bool done=false;
-    std::atomic<bool> timedOut{false};
+    std::atomic<bool> timedOut{false}, interrupted{false};
     std::thread watchdog;
     try {
         watchdog=std::thread([&]{
             std::unique_lock<std::mutex> lock(mutex);
-            if(!wake.wait_for(lock,std::chrono::milliseconds(timeoutMs),[&]{return done;})) {
-                timedOut.store(true,std::memory_order_release);child.kill();
+            const auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(timeoutMs);
+            while (!done) {
+                const auto now=std::chrono::steady_clock::now();
+                if (cancelled && cancelled()) {
+                    interrupted.store(true,std::memory_order_release);
+                    child.kill();
+                    return;
+                }
+                if (now>=deadline) {
+                    timedOut.store(true,std::memory_order_release);
+                    child.kill();
+                    return;
+                }
+                wake.wait_until(lock,cancelled?std::min(deadline,now+std::chrono::milliseconds(50)):deadline);
             }
         });
     }catch(...){child.kill();throw;}
@@ -39,7 +55,9 @@ inline juce::String runCli(const juce::StringArray& command,int timeoutMs) {
         if(output.getDataSize()+size_t(n)>1048576)throw std::runtime_error("FluxEngine CLI output exceeds 1 MiB limit");
         output.write(buffer.data(),size_t(n));
     }
-    if(timedOut.load(std::memory_order_acquire)||!child.waitForProcessToFinish(1000))
+    const bool exited=child.waitForProcessToFinish(1000);
+    if (interrupted.load(std::memory_order_acquire)) throw std::runtime_error("FluxEngine operation interrupted");
+    if(timedOut.load(std::memory_order_acquire)||!exited)
         throw std::runtime_error("FluxEngine CLI timed out; instrument playback is unaffected");
     const auto text=output.toString();
     if(child.getExitCode()!=0)throw std::runtime_error("FluxEngine CLI: "+text.substring(0,2000).toStdString());

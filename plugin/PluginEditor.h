@@ -21,14 +21,16 @@ private:
     void load();
     void sysexFile(bool save);
     void floppyFile(unsigned operation);
+    std::array<juce::TextButton*,10> floppyControls();
+    void showFloppyContextMenu(juce::Point<int> screenPosition);
     void showTools(unsigned operation);
     void toolsFile(unsigned operation);
     D20Processor& d20Processor;
-    juce::ComboBox zoom;
+    juce::ComboBox zoom, floppyDrive;
     juce::Label zoomLabel;
     juce::ToggleButton showKeyboard{"Show keyboard and bender"};
     juce::TextButton firmware{"Firmware ROM folder"}, presets{"Presets/Reverb ROM folder"}, boot{"Cold boot"}, warm{"Warm boot"};
-    juce::TextButton importSysex{"Load .syx"},clearCapture{"Clear capture"},exportSysex{"Save .syx"};
+    juce::TextButton importSysex{"Load SysEx file"},clearCapture{"Clear capture"},exportSysex{"Save .syx"};
     juce::TextButton resetSysexInput{"Reset input"};
     juce::ToggleButton safeSysexPacing{"Safe incoming SysEx pacing (120 ms)"};
     juce::Label sysexInputStatus;
@@ -37,7 +39,8 @@ private:
     juce::TextButton locateFlux{"Specify FluxEngine Location..."},createFloppy{"Create Floppy..."},insertFloppy{"Insert Floppy..."},ejectFloppy{"Eject Floppy"},refreshFloppy{"Refresh Floppy"},saveFloppy{"Save Floppy As..."};
     juce::TextButton configMenu{"Config"},sysexMenu{"SysEx"},floppyMenu{"Floppy"},toolsMenu{"Tools"};
     juce::TextButton getFloppyFiles{"Export native files..."},putFloppyFile{"Import native file..."},showFloppyFiles{"Show native-file folder"};
-    std::array<juce::Label,7> sectionLabels;
+    juce::TextButton openRecovery{"Open Recovery Folder"};
+    std::array<juce::Label,8> sectionLabels;
     juce::Label configPaths,fluxStatus,diagnostics,sysexHelp,captureStatus,floppyDetails,floppyHelp;
     std::unique_ptr<SettingsOverlay> settings;
     std::unique_ptr<ToolsOverlay> toolsDialog;
@@ -51,6 +54,9 @@ private:
     std::unique_ptr<juce::FileChooser> chooser;
     d20::HostSession::View current;
     std::uint64_t observedCompletion = 0,pickerSerial=0;
+    juce::String audioDiagnostics(const d20::HostSession::View&) const;
+    std::uint64_t observedSysexFile = 0;
+    bool sysexFileChangePending = false;
     bool userChangePending = false,pickerActive=false,romSelectionDirty=false;
     inline static std::atomic<bool> anyPickerActive{false};
 };

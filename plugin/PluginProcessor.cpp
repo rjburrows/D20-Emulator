@@ -1,6 +1,7 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include "RomLoader.h"
+#include "HostMidiBuffer.h"
 #include "StateCodec.h"
 #include "la_renderer.h"
 #include <cstring>
@@ -20,17 +21,23 @@ juce::File standaloneSettingsFile() {
     return options.getDefaultFile();
 }
 }
-D20Processor::D20Processor() : AudioProcessor(BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true)),
+namespace {
+d20::Firmware readSessionRoms(const d20::SessionState& state, bool shareConcurrent) {
+    const auto firmware=juce::String::fromUTF8(state.firmwareFolder.c_str());
+    const auto presets=juce::String::fromUTF8(state.presetFolder.c_str());
+    if (!juce::File::isAbsolutePath(firmware) || !juce::File::isAbsolutePath(presets))
+        throw std::runtime_error("Select both ROM folders to restore this session");
+    return d20::loadFirmware(juce::File(firmware), juce::File(presets), shareConcurrent);
+}
+}
+D20Processor::D20Processor(juce::File recoveryFolder) : AudioProcessor(BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true)),
     session([](const d20::SessionState& state) {
-        if (!juce::File::isAbsolutePath(juce::String::fromUTF8(state.firmwareFolder.c_str()))
-            || !juce::File::isAbsolutePath(juce::String::fromUTF8(state.presetFolder.c_str())))
-            throw std::runtime_error("Select both ROM folders to restore this session");
-        return d20::loadFirmware(juce::File(juce::String::fromUTF8(state.firmwareFolder.c_str())),
-                                 juce::File(juce::String::fromUTF8(state.presetFolder.c_str())));
+        return readSessionRoms(state, false);
     }, [](const d20::Firmware& f) -> std::unique_ptr<d20::SoundRenderer> {
         return f.pcm ? std::make_unique<d20::LaRenderer>(f) : nullptr;
-    },10000,[]{return d20::loadRomLocations();},[](const d20::SessionState& state,bool replace){d20::saveRomLocations(state,replace);}) {
-    floppies=std::make_shared<FloppyManager>(session);
+    },10000,[]{return d20::loadRomLocations();},[](const d20::SessionState& state,bool replace){d20::saveRomLocations(state,replace);},
+      [](const d20::SessionState& state){return readSessionRoms(state, true);}) {
+    floppies=std::make_shared<FloppyManager>(session,std::move(recoveryFolder));
     tools=std::make_shared<ToolsManager>(session);
     std::weak_ptr<FloppyManager> weak=floppies;
     session.setFloppyWriter([weak](const d20::FloppyState& media){if(auto manager=weak.lock())manager->persist(media);});
@@ -45,8 +52,10 @@ bool D20Processor::setSysexMidiInput(const juce::String& identifier){
 bool D20Processor::setSysexMidiOutput(const juce::String& identifier){
     auto output=identifier.isEmpty()?nullptr:juce::MidiOutput::openDevice(identifier);
     if(identifier.isNotEmpty()&&!output)return false;
-    if(output){auto shared=std::shared_ptr<juce::MidiOutput>(std::move(output));session.setSysexOutput([shared](const d20::MidiMessage& message){shared->sendMessageNow(juce::MidiMessage(message.data.data(),int(message.size)));});}
-    else session.setSysexOutput({});
+    try {
+        if(output){auto shared=std::shared_ptr<juce::MidiOutput>(std::move(output));session.setSysexOutput([shared](const d20::MidiMessage& message){shared->sendMessageNow(juce::MidiMessage(message.data.data(),int(message.size)));});}
+        else session.setSysexOutput({});
+    } catch (const std::exception&) { return false; }
     sysexOutputId=identifier;return true;
 }
 void D20Processor::resetIncomingSysex(){
@@ -67,10 +76,18 @@ void D20Processor::prepareToPlay(double hz, int maxBlock) {
     prepared = false; incomingNotes.reset(); streamId = session.startStream();
     try {
         sampleClock.reset(hz);
-        if(hz>192000 || maxBlock>8192) throw std::runtime_error("Dry audio preview supports up to 192 kHz and 8192 frames");
-        outputRate=unsigned(hz);outputSample=0;outputLatency=unsigned(std::max(2048,2*maxBlock));
-        midiOutputReserve.ensureSize(32 * 1024);
-        setLatencySamples(int(outputLatency));prepared = true;
+        if(hz>192000 || maxBlock<0 || maxBlock>8192) throw std::runtime_error("Dry audio preview supports up to 192 kHz and 8192 frames");
+        outputRate=unsigned(hz);
+        outputSample=0;
+#if JUCE_WINDOWS
+        constexpr bool windowsAudio = true;
+#else
+        constexpr bool windowsAudio = false;
+#endif
+        const auto latency=d20::audioPipelineLatency(outputRate, unsigned(maxBlock), windowsAudio);
+        outputLatency.store(latency,std::memory_order_relaxed);
+        midiOutputReserve.ensureSize(d20::HostMidiBuffer::storageBytes);
+        setLatencySamples(int(latency));prepared = true;
     }
     catch (const std::exception& error) { session.reportError(error.what()); }
 }
@@ -82,6 +99,7 @@ void D20Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffe
         block.generation = session.audioGeneration(); block.stream = streamId;
         if (noteGeneration != block.generation) { incomingNotes.reset(); noteGeneration = block.generation; }
         block.ticket=++audioTicket;
+        block.realtime=!isNonRealtime();
         block.sampleRate=outputRate;block.samples=unsigned(audio.getNumSamples());block.sampleStart=outputSample;
         block.start = sampleClock.position(); block.end = sampleClock.at(static_cast<std::uint32_t>(audio.getNumSamples()));
         unsigned rejected=0;
@@ -102,20 +120,26 @@ void D20Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffe
         if (block.generation & 1) {
             const bool accepted=session.enqueueAudio(block);
             // Waiting is permitted only for the host's explicit offline mode.
-            if(accepted && isNonRealtime() && !session.awaitOfflineAudio(block.ticket,block.generation))
+            if(accepted && !block.realtime && !session.awaitOfflineAudio(block.ticket,block.generation))
                 session.reportError("Offline render stopped before audio was ready");
         }
         else rejected+=block.count;
         if(rejected) rejectedMidi.fetch_add(rejected,std::memory_order_relaxed);
+        const auto latency=pipelineLatencySamples();
         session.readAudio(audio.getWritePointer(0),audio.getWritePointer(1),unsigned(audio.getNumSamples()),outputSample,
-                          block.generation,streamId,outputLatency);
-        midi.clear();d20::MidiMessage message;
-        unsigned midiByteBudget=8192;
-        while(session.readMidi(message,block.generation,streamId,outputSample+unsigned(audio.getNumSamples()),outputLatency,midiByteBudget)) {
-            // Transfer the prepared storage once if the host supplied an empty allocation.
-            if(!midi.data.getRawDataPointer()) midi.swapWith(midiOutputReserve);
-            midi.addEvent(message.data.data(),int(message.size),int(message.sampleStart>outputSample?message.sampleStart-outputSample:0));
+                          block.generation,streamId,latency);
+        midi.clear();
+        d20::MidiMessage message;
+        auto byteBudget = d20::HostMidiBuffer::wireByteBudget;
+        unsigned rejectedOutput = 0;
+        if (session.readMidi(message,block.generation,streamId,outputSample+unsigned(audio.getNumSamples()),latency,byteBudget)) {
+            d20::HostMidiBuffer output(midi,midiOutputReserve,block.realtime);
+            do {
+                const auto offset = message.sampleStart>outputSample ? int(message.sampleStart-outputSample) : 0;
+                if (!output.append(message.data.data(),message.size,offset)) ++rejectedOutput;
+            } while (session.readMidi(message,block.generation,streamId,outputSample+unsigned(audio.getNumSamples()),latency,byteBudget));
         }
+        if (rejectedOutput) rejectedMidi.fetch_add(rejectedOutput,std::memory_order_relaxed);
         outputSample+=unsigned(audio.getNumSamples());
     }
     else midi.clear();

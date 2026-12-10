@@ -1,6 +1,6 @@
 # Development plan
 
-**Current build: 0.1.53, experimental preview.** This document retains chronological checkpoints;
+**Current build: 0.1.55, experimental preview.** This document retains chronological checkpoints;
 older “pending” statements apply to their named versions. Current contracts,
 review findings and memory/function cross-references are in
 [the validation audit](validation-audit.md). AU on macOS is also a release target.
@@ -1716,3 +1716,48 @@ physical operations using a simulated drive. The ROM-backed audio test also
 verified MIDI CC64 sustain. The [floppy guide](virtual-floppy-plan.md) covers
 setup, status messages and recovery. See the
 [0.1.53 installer build](https://github.com/rjburrows/D20-Emulator/actions/runs/47499201297).
+
+## Audio response and file reliability (0.1.54)
+
+- Reduced the Windows render pipeline to 15 ms at 48 kHz with a 480-frame
+  callback, and wake the render worker as callbacks arrive. The existing macOS
+  buffer policy remains in use.
+- Added sample rate, callback length, recent render peak and transport recovery
+  counts to diagnostics. The audio worker gathers machine snapshots before
+  taking the publication lock and leaves MIDI capture counts to status readers.
+- Offline rendering waits for a worker completion signal. Concurrent project and
+  startup loads can share verification of the same ROM folders. Explicit relinks
+  still verify the current files independently.
+- Floppy shutdown completes queued image writes. A physical write pending at
+  shutdown is preserved as a recovery image instead of starting a hardware
+  write during teardown.
+- SysEx file import reads and validates raw SysEx and Standard MIDI files in
+  the background. The original firmware receives the extracted frames at the
+  existing paced file-import rate.
+
+## Idle audio and recovery (0.1.55)
+
+- Audio workers on macOS and Windows sleep between callbacks whenever the
+  firmware has no work scheduled. Incoming audio or commands wake the worker.
+- **Config → Copy diagnostics** includes peak wait before rendering, peak input
+  queue depth and counters for the current stream.
+- Failed physical floppy writes save a separate recovery image immediately.
+  **Open Recovery Folder** in Floppy opens the folder containing those images.
+- Matching startup ROM requests share a job before claiming a reader slot.
+  Explicit ROM relinks still verify the selected files independently.
+- On Windows, live render workers request the MMCSS Audio scheduling profile.
+  Offline rendering and long management work use normal scheduling. If Windows
+  declines the request, playback continues and diagnostics indicate the fallback.
+  During a queued audio backlog, rendering alternates with deferrable controls.
+
+- Direct SysEx output uses an ordered, bounded sender. Overflow interrupts the
+  direct route until the port is selected again. Host MIDI output uses prepared
+  storage for live callbacks and reports events dropped when the host buffer
+  has insufficient space.
+- Physical writes preserve a recovery image before hardware I/O. Closing the
+  emulator cancels preflight or verification. A write already underway gets
+  two seconds to finish before the operation is interrupted. The physical disk
+  remains unverified and the recovery image stays available.
+- Verified firmware can be shared by concurrent machines. Diagnostics report
+  input, rendered-audio and MIDI queue peaks. Queue capacities are retained
+  while collecting burst and host data.

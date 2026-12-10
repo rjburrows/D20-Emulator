@@ -2,8 +2,8 @@
 
 ![D-20 Emulator standalone app with the front panel, LCD and keyboard visible](docs/images/d20-standalone.png)
 
-An independent, firmware-driven Roland D-20 emulator. **Version 0.1.53 is an
-experimental test build** from the [0.1.53 test branch](https://github.com/rjburrows/D20-Emulator/tree/build/d20-0.1.53-floppy), with Standalone and VST3 builds for macOS/Windows and
+An independent, firmware-driven Roland D-20 emulator. **Version 0.1.55 is an
+experimental test build**, with Standalone and VST3 builds for macOS/Windows and
 an AU build for macOS. The original firmware drives the panel, sound selection,
 MIDI handling and sequencer. The adapter connects it to LA synthesis, optional
 BOSS reverb and modern audio hosts. This preview is intended for personal
@@ -47,6 +47,12 @@ And a heartfelt thanks and eternal gratitude to
 it felt like I might be the only person in the world who still cared about the
 mysterious ways of the D-20.
 
+Credit goes to the Di-111 project for its Roland D-110 emulation work.
+The D-20 emulator adapts Di-111's MCS-96 CPU interpreter, originally derived from MAME,
+and its Munt-based LA32 renderer with BOSS reverb support.
+[Di-111 on GitHub](https://github.com/luginf/Di-111-synth) |
+[Source and license credits](docs/licensing.md)
+
 ## First sound
 
 Use the installer or manual ZIP for your OS and CPU. Install the standalone
@@ -74,7 +80,7 @@ Current development packages are not publicly signed/notarized. See
   inspection, Song/pattern MIDI export and experimental D-110 sound export.
 
 This is not yet a hardware-accuracy or cross-platform acceptance claim.
-Physical D-20 comparisons, native Windows installation, Intel execution and
+Physical D-20 comparisons, clean-machine installation, Intel execution and
 older-OS testing remain open. Version 0.1.38 fixes the previously unbounded JUCE
 SysEx assembly path using a private, checked source integration; see
 [native MIDI boundary](docs/native-sysex-boundary.md). Physical-port acceptance
@@ -108,9 +114,9 @@ requests. It does not automatically publish a GitHub Release.
 
 Each package contains instructions, license notices and matching project source,
 with ROM/user-data exclusion checks. See [packaging](docs/packaging.md) for local
-builds, deployment targets, signing and adapting paths. The first hosted Windows
-run and clean-machine acceptance are still required before advertising Windows
-binaries as tested.
+builds, deployment targets, signing and adapting paths. Hosted Windows builds
+have passed and the standalone app has run on Windows. Clean-machine and
+physical Windows audio acceptance remain open.
 
 ## Build and test
 

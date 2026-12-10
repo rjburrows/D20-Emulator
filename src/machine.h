@@ -47,13 +47,14 @@ struct MachineSnapshot {
     std::array<unsigned,9> partNoteStarts{};
 };
 namespace detail { struct LinkedMachine; }
-// One owner thread per machine. Firmware is copied; snapshots own their data.
+// One owner thread per machine. Immutable firmware may be shared; snapshots own their data.
 // This bring-up API is not yet an audio-callback or saved-state contract.
 class Machine {
 public:
     static constexpr std::uint64_t ticksPerSecond = 12'000'000;
     explicit Machine(const Firmware& firmware);
     Machine(const Firmware& firmware, const BatteryRam& retained);
+    explicit Machine(std::shared_ptr<const Firmware> firmware, const BatteryRam* retained = nullptr);
     ~Machine();
     Machine(const Machine&) = delete;
     Machine& operator=(const Machine&) = delete;

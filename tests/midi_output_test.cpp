@@ -115,9 +115,11 @@ struct ProcessorFixture : Capture {
     std::string row(unsigned n) const { return processor.session.view().machine.lcd.row(n); }
     unsigned noteOns() const { return processor.session.view().machine.noteOns; }
     void clear() {
+        check(processor.session.awaitDirectSysexOutput(std::chrono::seconds(5)), "direct SysEx output did not drain");
         events.clear(); std::lock_guard<std::mutex> lock(sinkMutex); direct.clear();
     }
     void healthy() {
+        check(processor.session.awaitDirectSysexOutput(std::chrono::seconds(5)), "direct SysEx output did not drain");
         const auto view = processor.session.view();
         if (!view.machine.fault.empty() || view.machine.midiRxOverruns || view.midiOutputErrors
             || view.droppedMidi || view.droppedBlocks || view.underrunFrames
