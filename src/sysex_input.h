@@ -1,3 +1,4 @@
+#include "midi_limits.h"
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -12,7 +13,7 @@ namespace d20 {
 class SysexInput {
 public:
     using Bytes=std::vector<std::uint8_t>;
-    static constexpr unsigned maxFrame=4096,maxBytes=1048576,maxFrames=4096;
+    static constexpr unsigned maxFrame=maxMidiMessageBytes,maxBytes=maxSysexFileBytes,maxFrames=4096;
     struct View {
         std::uint64_t received=0,sent=0,rejected=0,checksumErrors=0,framingErrors=0,overflowErrors=0,firmwareErrors=0;
         unsigned queuedFrames=0,queuedBytes=0,highWaterBytes=0,partialBytes=0;

@@ -157,7 +157,7 @@ claimed. The completed run also validates the corrected LLVM object selection.
 
 | Priority | Check | Why it remains open |
 | --- | --- | --- |
-| High | First Windows x64 CI build and installer run | Recipe exists; no Windows execution has been observed |
+| High | Measure Windows key-to-audio latency on a physical machine | Hosted Windows x64 builds and standalone smoke tests passed. The VM reported underruns. |
 | High | Clean install/update/uninstall on Windows and macOS | Payload construction does not test a fresh user's environment |
 | High | Target DAW scan and project restore; AU/VST3 validation | Processor tests cannot substitute for host lifecycle/routing |
 | Medium | Intel execution and oldest macOS target | Universal slices and deployment metadata are build evidence only |

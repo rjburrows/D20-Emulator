@@ -6,6 +6,8 @@ namespace d20 {
 struct FloppyLink {
     // Runtime save baseline. Only the serialized floppy worker reads or changes it.
     std::string expectedHash;
+    int physicalDrive = -1; // Runtime only. Never restores hardware access.
+    std::string physicalCaptureName{};
 };
 struct FloppyState {
     std::shared_ptr<const std::vector<Byte>> image;

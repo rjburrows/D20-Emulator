@@ -1,6 +1,27 @@
 # C++ test coverage measurements
 
-## Latest public-only measurement — 0.1.37 review
+## Latest measurement — 0.1.55
+
+Measured 2026-12-08 Pacific time with Apple LLVM on macOS. Both runs cover the
+same 52 project-owned runtime files in `src/` and `plugin/`.
+The public run passed 27 CTest entries and skipped the firmware MIDI entry
+that requires owned ROMs. The combined run adds successful ROM-backed
+processor and firmware MIDI runs. Native CoreMIDI and real FluxEngine checks
+were skipped. The floppy shutdown and retry tests use a simulated drive.
+
+| Phase | Lines | Regions | Functions | Branches |
+| --- | ---: | ---: | ---: | ---: |
+| Public unit and component tests | 77.96% (4668/5988) | 74.60% (5680/7614) | 76.13% (558/733) | 63.52% (3956/6228) |
+| Public plus owned-ROM integration | 88.73% (5313/5988) | 86.38% (6577/7614) | 85.54% (627/733) | 75.88% (4726/6228) |
+
+The new regressions exercise a port change while a direct SysEx send is blocked,
+consecutive undersized host MIDI buffers, and a partially written floppy that
+retains its recovery image and rejects a retry against the changed disk. In
+this scope, branch coverage reached 91.18% for direct SysEx output, 100.00%
+for the host MIDI buffer, and 45.16% across floppy management operations.
+Windows-specific branches require a separate run.
+
+## Historical public-only measurement — 0.1.37 review
 
 Version 0.1.38 adds the native boundary correction and separate parser tests.
 The percentages below remain the measured 0.1.37 scope, not a new measurement

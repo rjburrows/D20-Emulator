@@ -74,6 +74,23 @@ inline void toolsExportCases(){
 }
 
 inline void toolsWriteFailureCases(){
+    {
+        TemporaryFolder temp;
+        const auto target = temp.folder.getChildFile("export.mid");
+        for (bool cancel : {true, false}) {
+            bool failed = false;
+            try {
+                d20::tools::publishExport(target, {1,2,3}, [&] {
+                    if (!cancel) check(target.replaceWithText("competitor"), "could not simulate competing export");
+                    return cancel;
+                });
+            } catch (const std::runtime_error&) { failed = true; }
+            check(failed && (cancel ? !target.exists() : target.loadFileAsString() == "competitor"),
+                  "interrupted export left output or replaced a competing file");
+            check(temp.folder.getNumberOfChildFiles(juce::File::findFiles) == (cancel ? 0 : 1),
+                  "export left temporary data");
+        }
+    }
 #if !JUCE_WINDOWS
     TemporaryFolder tmp;d20::HostSession session;ToolsManager manager(session);
     std::vector<unsigned> body{8,0,0};body.resize(259,0);const auto bytes=sysexPacket(0x12,body);const auto source=tmp.folder.getChildFile("permission.syx");check(source.replaceWithData(bytes.data(),bytes.size()),"permission fixture failed");

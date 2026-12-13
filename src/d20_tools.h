@@ -42,6 +42,7 @@ D110Bundle exportD110Files(const Document&,const D110Options&,Cancel={});
 struct Event {unsigned tick=0;Bytes bytes;unsigned priority=1,order=0;};
 struct Track {std::string name;std::vector<Event> events;unsigned end=0;};
 struct Midi {std::vector<Track> tracks;unsigned ppq=96;};
+Bytes midiSysexForImport(const Bytes&);
 Document inspect(const Bytes&,const std::string& name,Cancel={});
 Report report(const Document&,const std::string& section="all",int record=-1,bool referenced=true,Cancel={});
 std::string text(const Document&,const Report&);

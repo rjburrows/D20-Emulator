@@ -1,3 +1,4 @@
+#include "midi_limits.h"
 #pragma once
 #include "audio_transport.h"
 #include <algorithm>
@@ -8,7 +9,7 @@ namespace d20 {
 struct MidiMessage {
     std::uint64_t generation=0,stream=0,sampleStart=0;
     unsigned size=0;
-    std::array<std::uint8_t,4096> data{};
+    std::array<std::uint8_t,maxMidiMessageBytes> data{};
 };
 struct MidiWireEvent {
     std::uint64_t sampleStart=0;
@@ -49,11 +50,11 @@ public:
 };
 // File import contains complete SysEx frames only; checksums belong to ROM.
 inline bool validSysexFile(const std::vector<std::uint8_t>& bytes) {
-    if(bytes.empty()||bytes.size()>1048576)return false;
+    if(bytes.empty()||bytes.size()>maxSysexFileBytes)return false;
     unsigned count=0;bool active=false;
     for(auto b:bytes){if(b==0xf0){if(active)return false;active=true;count=1;}
         else if(b==0xf7){if(!active||count<2)return false;active=false;}
-        else if(!active||b>=128||++count>=4096)return false;}
+        else if(!active||b>=128||++count>=maxMidiMessageBytes)return false;}
     return !active;
 }
 }

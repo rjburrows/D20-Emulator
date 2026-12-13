@@ -62,9 +62,10 @@ fixtures; they are not all silently counted in the default public CTest total.
 ## Coverage and sanitizers
 
 [Coverage](test-coverage.md) documents reproducible LLVM measurement and
-ASan/UBSan commands. The fresh 0.1.37 public-only measurement is **74.66% lines /
-62.91% branches** over 47 project runtime files. The older **0.1.25** public and
-combined-ROM measurements are retained separately; their scope differs.
+ASan/UBSan commands. The 0.1.55 macOS measurement over 52
+project runtime files is **77.96% lines and 63.52% branches** for public tests, and
+**88.73% lines and 75.88% branches** with owned-ROM integration. Earlier
+measurements are kept with their original source scopes.
 The coverage tool excludes Python interpreters from LLVM object inputs. It
 does not measure upstream cores, executed ROM instructions or hardware fidelity.
 
@@ -89,3 +90,11 @@ not exhaustively covered. See the current development plan for remaining goals.
 The stock-JUCE assembly gap found in the 0.1.37 review is corrected in 0.1.38.
 The separate `D20MidiBoundaryTest` exercises the actual prepared parser classes,
 idle worker timeout and reset/replay; see [native MIDI boundary](native-sysex-boundary.md).
+
+### Idle processor measurement on macOS
+
+Run `D20_TEST_IDLE_BENCH=1 build/juce/plugin/D20ShellTest` with a Release build.
+The test uses isolated ROM settings and measures 1, 8 and 16 unloaded processors
+without editors or audio callbacks. Each row reports CPU time over two seconds
+and resident memory for the entire process. Compare runs on the same machine.
+Use a DAW with loaded ROMs for playback and latency measurements.

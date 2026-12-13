@@ -1,4 +1,4 @@
-#include "RomLoader.h"
+#include "PendingRomLoads.h"
 #include <stdexcept>
 #include <algorithm>
 #include <array>
@@ -129,7 +129,7 @@ std::shared_ptr<const std::vector<Byte>> loadReverbROM(const juce::File& directo
     const auto matches=findRoms(directory,std::array{reverbRom});
     return optionalReverb(directory,matches.front());
 }
-Firmware loadFirmware(const juce::File& directory, const juce::File& presets) {
+static void readFirmware(const juce::File& directory, const juce::File& presets, Firmware& result) {
     const auto firmware=findRoms(directory,firmwareRoms);
     for(size_t i=0;i<firmware.size();++i)requireRom(directory,firmwareRoms[i],firmware[i]);
     const auto sounds=findRoms(presets,presetRoms);
@@ -152,10 +152,32 @@ Firmware loadFirmware(const juce::File& directory, const juce::File& presets) {
             cachedPcm=pcm;
         }
     }
-    Firmware result; result.pcm=pcm;result.reverb=optionalReverb(presets,reverb);
+    result.pcm=pcm;result.reverb=optionalReverb(presets,reverb);
     for (size_t i = 0; i < a.getSize(); ++i) { result.main[2*i] = static_cast<const Byte*>(b.getData())[i]; result.main[2*i+1] = static_cast<const Byte*>(a.getData())[i]; }
     std::copy_n(static_cast<const Byte*>(c.getData()), result.sequencer.size(), result.sequencer.begin());
     std::copy_n(static_cast<const Byte*>(p.getData()), result.presets.size(), result.presets.begin());
-    return result;
 }
+Firmware loadFirmware(const juce::File& directory, const juce::File& presets, bool shareConcurrent) {
+    if (!shareConcurrent) {
+        auto firmware=std::make_unique<Firmware>();
+        readFirmware(directory,presets,*firmware);
+        return std::move(*firmware);
+    }
+
+    static PendingRomLoads reads;
+    const PendingRomLoads::Key key{directory.getFullPathName(), presets.getFullPathName()};
+    auto request = reads.begin(key);
+    if (request.owner) {
+        try {
+            auto firmware = std::make_shared<Firmware>();
+            readFirmware(directory, presets, *firmware);
+            request.owner->set_value(std::move(firmware));
+        } catch (...) {
+            request.owner->set_exception(std::current_exception());
+        }
+        reads.finish(key);
+    }
+    return *request.result.get();
+}
+
 }

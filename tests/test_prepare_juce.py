@@ -22,6 +22,7 @@ class PrepareJuceTests(unittest.TestCase):
         self.standalone_header = 'modules/juce_audio_plugin_client/Standalone/juce_StandaloneFilterWindow.h'
         self.files = {
             basic + 'juce_MidiDataConcatenator.h': 'return std::byte (0xf8) <= byte && byte <= std::byte (0xfe);\nclass MidiDataConcatenator\n{\n};\n',
+            'modules/juce_core/containers/juce_Array.h': '    inline ElementType* getRawDataPointer() noexcept\n',
             basic + 'ump/juce_UMPDispatcher.h': 'class BytestreamToUMPDispatcher\n{\n};\n',
             basic + 'ump/juce_UMPMidi1ToBytestreamTranslator.h': 'class SingleGroupMidi1ToBytestreamTranslator\n{\n};\n',
             devices + 'juce_MidiDevices.h': '    void start();\n    virtual ~MidiInputCallback()  = default;\n',

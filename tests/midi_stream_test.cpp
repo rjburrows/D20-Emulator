@@ -3,6 +3,14 @@
 #include <iostream>
 void check(bool b,const char* why){if(!b)throw std::runtime_error(why);}
 int main(){
+    const auto valid = [](std::initializer_list<std::uint8_t> bytes) {
+        return d20::validHostMidi(bytes.begin(), int(bytes.size()));
+    };
+    check(valid({0x90,60,0}) && valid({0xc0,7}) && valid({0xf8}) && valid({0xf2,0,1})
+          && valid({0xf0,0x41,0xf7}), "valid host messages rejected");
+    check(!valid({}) && !valid({0x80,60}) && !valid({0xb0,64}) && !valid({0x90,60,128})
+          && !valid({0xc0,4,5}) && !valid({0xf0,1}) && !valid({0xf0,0x90,0xf7})
+          && !valid({0xf7}) && !valid({0xf4}), "malformed host MIDI accepted");
     d20::MidiStream parser;std::vector<std::vector<std::uint8_t>> messages;
     auto feed=[&](const auto& bytes){for(auto b:bytes)parser.byte(std::uint8_t(b),[&](const auto& m){messages.emplace_back(m.data.begin(),m.data.begin()+m.size);});};
     feed(std::vector<int>{0xf0,0x41,0xf8,0x10,0xfe,0x16,0xf7});

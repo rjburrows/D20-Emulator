@@ -1,4 +1,5 @@
 #include <iostream>
+#include <array>
 #include <fstream>
 #include <filesystem>
 #if !defined(_WIN32)
@@ -25,6 +26,57 @@ int main(int argc,char** argv) {
         return 5;
     }
 #endif
+    if ((argc == 8 || argc == 9) && std::string(argv[2]) == "-c" && std::string(argv[3]) == "rolandd20") {
+        const auto folder = std::filesystem::path(argv[0]).parent_path();
+        const auto backing = folder / "physical-drive.img";
+        const bool read = mode == "read" && argc == 9 && std::string(argv[4]) == "-s"
+            && std::string(argv[5]) == "drive:1" && std::string(argv[6]) == "-o";
+        const bool write = mode == "write" && argc == 8 && std::string(argv[4]) == "-i"
+            && std::string(argv[6]) == "-d" && std::string(argv[7]) == "drive:1";
+        if (read || write) {
+            const auto commandLog = folder / "physical-commands.txt";
+            std::ifstream history(commandLog);
+            const std::string earlier{std::istreambuf_iterator<char>(history), {}};
+            if (write && std::filesystem::exists(folder / "block-partial")) {
+                std::array<char,512> sectorPrefix{};
+                std::ifstream image(argv[5],std::ios::binary);
+                if (!image.read(sectorPrefix.data(),sectorPrefix.size())) return 8;
+                std::fstream media(backing,std::ios::binary|std::ios::in|std::ios::out);
+                if (!media.write(sectorPrefix.data(),sectorPrefix.size())) return 8;
+                media.close();
+                if (!media) return 8;
+                std::ofstream(commandLog,std::ios::app)<<mode<<'\n';
+                std::this_thread::sleep_for(std::chrono::seconds(12));
+                return 9;
+            }
+            std::ofstream(commandLog, std::ios::app) << mode << '\n';
+            const auto phase = write ? "write" : earlier.empty() ? "preflight" : "verify";
+            if (std::filesystem::exists(folder / (std::string("block-") + phase)))
+                std::this_thread::sleep_for(std::chrono::seconds(12));
+            std::error_code error;
+            if (write && std::filesystem::exists(folder / "reject-write")) {
+                std::cerr << "Write protected";
+                return 7;
+            }
+            if (read) {
+                const std::string option = argv[8];
+                const std::string prefix = "--decoder.write_csv_to=";
+                if (option.rfind(prefix, 0) != 0) return 3;
+                std::ofstream report(option.substr(prefix.size()));
+                report << "\"Physical track\",\"Status\"\n";
+                const bool badRead = std::filesystem::exists(folder / "bad-sector");
+                for (int track = 0; track < 78; ++track) {
+                    for (int sector = 0; sector < 12; ++sector) {
+                        report << track << ",0," << sector << ',' << track
+                               << ",0,0,0,0,0,0,0,256,"
+                               << (badRead && track == 0 && sector == 0 ? "bad checksum" : "OK") << '\n';
+                    }
+                }
+                std::filesystem::copy_file(backing, argv[7], std::filesystem::copy_options::overwrite_existing, error);
+            } else std::filesystem::copy_file(argv[5], backing, std::filesystem::copy_options::overwrite_existing, error);
+            return error ? 4 : 0;
+        }
+    }
     if(mode=="large"||mode=="excess") {
         const std::string data(mode=="large"?131072:1048577,'X');
         std::cout.write(data.data(),std::streamsize(data.size()));return 0;

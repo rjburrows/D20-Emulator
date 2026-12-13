@@ -33,6 +33,18 @@ device byte to the original MIDI Exclu Unit# setting. **Config → Copy diagnost
 includes counters and persistent error text. UART delivery is not firmware
 acceptance or proof that data was saved.
 
+## Load a SysEx dump from a file
+
+Open **SysEx → Load SysEx file** and choose a raw `.syx` dump or a Standard
+MIDI file (`.mid` or `.midi`). The file is read and checked in the background. The importer extracts complete SysEx messages
+and sends them through the same paced firmware path as a raw dump. Notes and
+other musical events are skipped. MIDI file timestamps determine message order
+for simultaneous tracks. The emulator applies its regular file-import pacing.
+
+Select the firmware receive mode appropriate to the dump and check memory
+protection and the MIDI Exclu Unit# first. Bulk dumps and individual patch or
+timbre dumps retain their original addresses. Files are limited to 1 MiB.
+
 ## Background transfers
 
 You can change foreground windows or close the plug-in editor during a transfer.
@@ -40,7 +52,8 @@ A queued file import or direct-port transfer continues while the instance stays
 loaded. Keep the sending track or device running until it finishes sending.
 For MIDI sent through the host, incoming data depends on continued host delivery.
 Resetting or removing the instance interrupts the transfer. Changing the direct
-input port during a transfer also interrupts it.
+input port during a transfer also interrupts it. **Reset Input** can cancel
+a file that is still being read.
 
 ## Logic Pro AU playback through IAC
 

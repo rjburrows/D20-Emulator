@@ -5,6 +5,13 @@ AU instrument, plus instructions, licenses and matching project source. No ROM
 images, personal settings, patches, songs or floppy images are distributed.
 Python, JUCE and compiler tools are needed only for building, not for running.
 
+## Download installers
+
+Sign in to GitHub and open [macOS and Windows installer downloads](https://github.com/rjburrows/D20-Emulator/actions/workflows/package.yml?query=branch%3Amain+is%3Asuccess).
+Select the latest successful run, scroll to **Artifacts**, and download
+**D20Emulator-installers**. Extract the archive to find the universal macOS
+`.pkg` and Windows x64 `Setup.exe`. GitHub keeps the combined download for 14 days.
+
 ## Choose a build
 
 Read `Documentation/Build-info.json` in the ZIP for its architecture, minimum
@@ -75,6 +82,20 @@ use the audio devices/backends offered in the standalone audio settings.
 Unsigned development builds may show an unknown-publisher prompt. Public
 releases should be Authenticode signed; see the maintainer guide.
 
+### Windows audio response
+
+For live playing in Standalone, try **Windows Audio (Low Latency Mode)** if
+your device offers it. Start with 256 or 512 samples when available and
+increase the buffer if you hear crackles. A VST3 uses the audio device and
+buffer selected in its host. Device and driver buffering adds to the
+emulator's own pipeline, shown in **Config → Copy diagnostics**. At 48 kHz
+with a 480-sample Windows buffer, the pipeline adds 720 samples (15 ms).
+The diagnostics report peak time waiting for the audio worker, peak render
+time, input queue depth and counters since the stream started. On Windows,
+they also show whether the render worker obtained MMCSS Audio scheduling.
+The activity LED reports the firmware's response and can light before buffered audio
+reaches the output.
+
 ### Windows manual / portable installation
 
 Extract the ZIP. Run `Standalone\D-20 Emulator.exe` directly; no installation
@@ -129,7 +150,7 @@ settings still apply.
 
 ## Virtual floppies and optional FluxEngine setup
 
-The menu layout and physical-drive features below apply to the 0.1.53 test build.
+The menu layout and physical-drive features below apply from 0.1.53.
 
 **Create Floppy**, **Insert Floppy**, **Eject Floppy**, and **Save Floppy As**
 work directly with D-20 `.img` files. Create saves a formatted image and leaves

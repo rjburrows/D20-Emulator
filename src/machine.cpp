@@ -5,6 +5,8 @@ namespace d20 {
 Machine::Machine(const Firmware& firmware) : state(std::make_unique<detail::LinkedMachine>(firmware)) {}
 Machine::Machine(const Firmware& firmware, const BatteryRam& retained)
     : state(std::make_unique<detail::LinkedMachine>(firmware, &retained)) {}
+Machine::Machine(std::shared_ptr<const Firmware> firmware, const BatteryRam* retained)
+    : state(std::make_unique<detail::LinkedMachine>(std::move(firmware), retained)) {}
 Machine::~Machine() = default;
 void Machine::reset(bool retainBatteryRam) {
     const auto retained = state->main.batteryRam;
