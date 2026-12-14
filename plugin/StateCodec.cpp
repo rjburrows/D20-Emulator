@@ -108,6 +108,11 @@ juce::MemoryBlock encodeState(const SessionState& state) {
         xml.setAttribute("battery", ram.toBase64Encoding());
         xml.setAttribute("batterySHA256", juce::SHA256(ram).toHexString());
     }
+    if (state.edits) {
+        const juce::MemoryBlock sounds(state.edits->bytes.data(), state.edits->bytes.size());
+        xml.setAttribute("soundEdits", sounds.toBase64Encoding());
+        xml.setAttribute("soundEditsSHA256", juce::SHA256(sounds).toHexString());
+    }
     if(state.floppy){
         if(!state.floppy->image||state.floppy->image->size()!=FloppyController::imageSize||state.floppy->path.size()>4096||state.floppy->path.find('\0')!=std::string::npos)throw std::runtime_error("Invalid saved floppy snapshot");
         juce::MemoryBlock image(state.floppy->image->data(),state.floppy->image->size());
@@ -148,6 +153,14 @@ SessionState decodeState(const void* bytes, int size) {
         auto battery = std::make_shared<BatteryRam>();
         std::copy_n(static_cast<const Byte*>(ram.getData()), battery->size(), battery->begin());
         state.battery = std::move(battery);
+    }
+    if (xml->hasAttribute("soundEdits") || xml->hasAttribute("soundEditsSHA256")) {
+        auto edits = std::make_shared<SoundEdits>();
+        auto data = decodeBlock(xml->getStringAttribute("soundEdits"), edits->bytes.size());
+        if (!state.battery || juce::SHA256(data).toHexString() != xml->getStringAttribute("soundEditsSHA256"))
+            throw std::runtime_error("Invalid saved sound edits");
+        std::copy_n(static_cast<const Byte*>(data.getData()), edits->bytes.size(), edits->bytes.begin());
+        state.edits = std::move(edits);
     }
     if(xml->hasAttribute("floppy")||xml->hasAttribute("floppySHA256")){
         auto image=decodeBlock(xml->getStringAttribute("floppy"),FloppyController::imageSize);const auto protection=xml->getStringAttribute("floppyWriteProtected","0"),path=xml->getStringAttribute("floppyPath");

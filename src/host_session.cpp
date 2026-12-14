@@ -120,8 +120,9 @@ std::uint64_t framesForTicks(std::uint64_t ticks,unsigned sampleRate) noexcept {
         +(ticks%Machine::ticksPerSecond)*sampleRate/Machine::ticksPerSecond;
 }
 }
-HostSession::HostSession(Loader inputLoader, RendererFactory factory,unsigned timeoutMs,DefaultsReader readDefaults,DefaultsWriter writeDefaults,SharedLoader sharedLoader)
-    : loader(std::move(inputLoader)), startupLoader(std::move(sharedLoader)), rendererFactory(std::move(factory)), romTimeoutMs(timeoutMs), defaultsReader(std::move(readDefaults)), defaultsWriter(std::move(writeDefaults)), saved(std::make_shared<const SessionState>()), worker([this] { work(); }) {}
+HostSession::HostSession(Loader inputLoader, RendererFactory factory,unsigned timeoutMs,DefaultsReader readDefaults,DefaultsWriter writeDefaults,SharedLoader sharedLoader,
+                         std::function<void(SessionState&)> startupReader)
+    : loader(std::move(inputLoader)), startupLoader(std::move(sharedLoader)), readStartup(std::move(startupReader)), rendererFactory(std::move(factory)), romTimeoutMs(timeoutMs), defaultsReader(std::move(readDefaults)), defaultsWriter(std::move(writeDefaults)), saved(std::make_shared<const SessionState>()), worker([this] { work(); }) {}
 HostSession::~HostSession() {
     { std::lock_guard<std::mutex> lock(mutex); romLoadEpoch->fetch_add(1,std::memory_order_relaxed);quitting = true; commands.clear(); }
     wake.signal(); worker.join();
@@ -131,6 +132,8 @@ bool HostSession::submit(Action action, std::shared_ptr<const Firmware> firmware
     std::lock_guard<std::mutex> lock(mutex);
     if (panelInput(action) || quitting || (action != Action::Restore && commands.size() >= 8)
         || (action == Action::Load && !firmware) || ((action == Action::Restore || action==Action::Relink) && !restore)) return false;
+    if (restore && restore->manualDefault && (pendingRestore || published.busy || !commands.empty()
+        || pendingImportCount || sysexInput.active() || sysexFileInFlight)) return false;
     if (romLoad(action)) {
         romLoadEpoch->fetch_add(1,std::memory_order_relaxed);
         published.romLoadError.clear();
@@ -194,6 +197,14 @@ std::unordered_map<HostSession::SharedLoader, PendingRomRequests> romRequests;
 
 }
 void retainBackgroundReaderModule(){retainReaderCode();}
+void HostSession::rejectProjectState(const std::string& error) {
+    std::lock_guard<std::mutex> lock(mutex);
+    // A malformed project must not silently finish a provisional startup.
+    // Keep an already running instrument or a queued valid restore intact.
+    if (!published.loaded && !pendingRestore && published.completed==0)
+        romLoadEpoch->fetch_add(1,std::memory_order_relaxed);
+    published.romLoadError="Project state rejected: "+error;
+}
 void HostSession::cancelRomLoad(){romLoadEpoch->fetch_add(1,std::memory_order_relaxed);}
 std::shared_ptr<const Firmware> HostSession::loadBounded(const SessionState& state,std::uint64_t epoch,SessionState* resolved,bool defaults,unsigned saveDefaults,std::string* warning){
     if(!loader)throw std::runtime_error("No ROM loader configured");
@@ -205,7 +216,7 @@ std::shared_ptr<const Firmware> HostSession::loadBounded(const SessionState& sta
             throw std::runtime_error("ROM loading cancelled");
     };
     checkCancelled();
-    const auto shared = saveDefaults==1 ? nullptr : startupLoader;
+    const auto shared = saveDefaults==1 || state.manualDefault ? nullptr : startupLoader;
     const RomRequestKey key{defaults,defaults?romDefaultsRevision.load(std::memory_order_acquire):0,
                             state.firmwareFolder,state.presetFolder};
     std::shared_ptr<RomResult> result;
@@ -316,11 +327,13 @@ bool HostSession::setMasterVolume(unsigned value) {
 bool HostSession::input(Action action,unsigned first,unsigned second,const PanelBinding* release, std::future<std::string>* completion) {
     std::lock_guard<std::mutex> lock(mutex);
     const bool keyRelease=action==Action::KeyboardKey&&second==0;
-    if(quitting || !published.loaded || (!keyRelease&&(published.busy || pendingRestore)) || !published.machine.fault.empty())return false;
+    const bool panelRelease = action == Action::PanelHoldUp;
+    if(quitting || !published.loaded || (!keyRelease && !panelRelease &&(published.busy || pendingRestore)) || !published.machine.fault.empty())return false;
     if((action==Action::ValueSlider || action==Action::MasterVolume) && !commands.empty() && commands.back().action==action) {
         commands.back().first=first;return true;
     }
-    if(commands.size()>=(keyRelease?65u:64u))return false;
+    // A hidden editor can release a piano key and a panel latch together.
+    if (commands.size() >= ((keyRelease || panelRelease) ? 66u : 64u)) return false;
     // Draining the command queue does not drain the scheduled scanner edges.
     // Bound both stages, preserving one slot for the on-screen key's release.
     if(action==Action::KeyboardKey&&pendingKeyboardCount>=(keyRelease?65u:64u))return false;
@@ -380,7 +393,12 @@ void HostSession::resetSysexInput(){
     sysexWake=true;wake.signal();
 }
 void HostSession::setSafeSysexPacing(bool safe){std::lock_guard<std::mutex> lock(mutex);sysexInput.setSafePacing(safe);}
-void HostSession::sysexSourceChanged(){std::lock_guard<std::mutex> lock(mutex);if(sysexInput.active()||sysexInput.view().partialBytes)sysexInput.fail("MIDI input port changed during a SysEx transfer");}
+void HostSession::sysexSourceChanged(bool exclusive) {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (exclusive != directOnly(sysexRoute()))
+        inputRoute.fetch_add(1, std::memory_order_release);
+    if (sysexInput.active()) sysexInput.fail("MIDI input port changed during a SysEx transfer");
+}
 void HostSession::setSysexOutput(DirectSysexOutput::Sink sink) { directSysex.setSink(std::move(sink)); }
 std::vector<Byte> HostSession::capturedSysex() const {std::lock_guard<std::mutex> lock(midiMutex);return sysexCapture;}
 void HostSession::clearSysexCapture(){std::lock_guard<std::mutex> lock(midiMutex);sysexCapture.clear();}
@@ -420,6 +438,13 @@ HostSession::View HostSession::view() const {
         result.audioStatus = AudioStatus::Unavailable;
     }
     return result;
+}
+std::shared_ptr<const SessionState> HostSession::soundSnapshot() const {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!published.loaded || published.busy || pendingRestore || !commands.empty() ||
+        pendingImportCount || sysexInput.active() || sysexFileInFlight || published.physicalFloppyWrite)
+        return {};
+    return saved;
 }
 std::shared_ptr<const SessionState> HostSession::savedState() const {
     std::lock_guard<std::mutex> lock(mutex); return pendingRestore ? pendingRestore : saved;
@@ -536,7 +561,7 @@ bool HostSession::applyLifecycleCommand(const Command& command,std::unique_ptr<M
     if (romLoad(action)) {
         std::lock_guard<std::mutex> lock(mutex);
         published.romLoading = true;
-        published.romLoadError.clear();
+        if (action!=Action::Defaults) published.romLoadError.clear();
     }
 
     if(action==Action::Relink || action==Action::Defaults) {
@@ -544,7 +569,7 @@ bool HostSession::applyLifecycleCommand(const Command& command,std::unique_ptr<M
         auto next=command.saved ? *command.saved : SessionState{};
         std::string warning;
         const auto firmware=loadBounded(next,command.romEpoch,&next,action==Action::Defaults,
-                                        action==Action::Relink,&warning);
+                                        action==Action::Relink && !next.manualDefault,&warning);
         {
             std::lock_guard<std::mutex> lock(mutex);
             published.romDefaultsMessage=warning;
@@ -553,10 +578,30 @@ bool HostSession::applyLifecycleCommand(const Command& command,std::unique_ptr<M
             status="Select firmware and preset ROM folders";
             return false;
         }
+        // Share the ROM read, never another instance's startup selection.
+        const bool fresh=action==Action::Defaults || (!next.battery && !machine);
+        if (readStartup && fresh) readStartup(next);
+        if (romLoadEpoch->load(std::memory_order_relaxed)!=command.romEpoch)
+            throw std::runtime_error("ROM loading cancelled");
         auto newRenderer=rendererFactory ? rendererFactory(*firmware) : nullptr;
         auto replacement=std::make_unique<Machine>(firmware,next.battery.get());
+        if (next.manualDefault) {
+            next.floppy=active.floppy;
+            next.savedAtMs=0;
+            next.loadedFileName.clear();
+        }
         if(next.floppy)replacement->insertFloppy(*next.floppy->image,next.floppy->writeProtected);
         replacement->runUntil(72'000'000);
+        if ((fresh || next.manualDefault) && next.startup==SessionState::Startup::user &&
+            (!replacement->faultMessage().empty() || replacement->snapshot().factoryInitializations)) {
+            if (next.manualDefault) throw std::runtime_error("User default failed firmware validation");
+            next.battery.reset();
+            next.edits.reset();
+            next.masterVolume=1023;
+            next.startup=SessionState::Startup::invalid;
+            replacement=std::make_unique<Machine>(firmware);
+            replacement->runUntil(72'000'000);
+        }
         if(!replacement->faultMessage().empty())throw std::runtime_error(replacement->faultMessage());
         if(romLoadEpoch->load(std::memory_order_relaxed)!=command.romEpoch)
             throw std::runtime_error("ROM loading cancelled");
@@ -596,6 +641,7 @@ bool HostSession::applyLifecycleCommand(const Command& command,std::unique_ptr<M
     } else if(!machine) {
         throw std::runtime_error("Load ROMs before using panel controls");
     } else if(action!=Action::MultiPerf) {
+        active.startup=SessionState::Startup::initialized;
         machine->reset(action==Action::WarmReset);
     }
     return false;
@@ -804,6 +850,7 @@ void HostSession::work() {
         std::lock_guard<std::mutex> lock(mutex);
         // A saved session can supersede the default boot while it reads ROMs.
         // Keep errors from an explicit cancellation of the current request.
+        if (command.action==Action::Defaults && !published.romLoadError.empty()) return;
         if (std::none_of(commands.begin(), commands.end(), [&](const Command& next) {
                 return romLoad(next.action) && next.romEpoch > command.romEpoch;
             }))
@@ -827,7 +874,13 @@ void HostSession::work() {
             if (!control && !idleTick) nextVoiceDiagnosticsSample=audio.sampleStart+audio.sampleRate/15;
         }
         std::unique_lock<std::mutex> lock(mutex);
-        if(nextSaved)saved = std::move(nextSaved);
+        if (nextSaved) {
+            const bool edited = (!control || panelInput(command.action) || command.action==Action::MultiPerf
+                                 || (command.saved && command.saved->manualDefault))
+                && (saved->battery!=nextSaved->battery || saved->edits!=nextSaved->edits);
+            saved = std::move(nextSaved);
+            if (edited) soundChanges.fetch_add(1,std::memory_order_release);
+        }
         // Recount after CPU work or reset/relink, including preserved machines
         // after failed ROM loads. An in-flight command stays counted until here.
         if (pendingKeyboardCount)
@@ -849,6 +902,7 @@ void HostSession::work() {
             published.previousStateFile.clear();
         }
         if (voices) published.voices=*voices;
+        published.startup=active.startup;
         published.masterVolume=active.masterVolume;published.floppyMessage=floppyMessage;
         published.midiOutputErrors=midiOutputErrors+midiParser.errors;
         if(nextMachine.midiRxOverruns>published.machine.midiRxOverruns)sysexInput.firmwareError("D-20 MIDI UART overrun detected");
@@ -1104,6 +1158,7 @@ void HostSession::work() {
                     const auto* bytes=event.size>3?audio.bytes.data()+event.offset:event.data.data();
                     if(bytes[0]==0xf0){
                         std::lock_guard<std::mutex> lock(mutex);
+                        if (directOnly(audio.sysexRoute) || audio.sysexRoute != sysexRoute()) continue;
                         if(sysexInput.active()||pendingImportCount||sysexFileInFlight){sysexInput.reject("Host SysEx overlaps a selected-port/file transfer; use one source at a time");++lostMidi;continue;}
                         if(sysexInput.stopped()){++lostMidi;continue;}
                     }
@@ -1129,6 +1184,11 @@ void HostSession::work() {
                 }
                 if(!preparedBoot)machine->runUntil(start + (panel ? 24'000'000 : 72'000'000));
                 status = machine->snapshot().fault;
+                active.manualDefault=false;
+                if ((command.action==Action::Restore || command.action==Action::Relink ||
+                     command.action==Action::Defaults) && active.edits)
+                    machine->restoreSoundEdits(*active.edits);
+                active.edits = std::make_shared<const SoundEdits>(machine->soundEdits());
                 active.battery = std::make_shared<const BatteryRam>(machine->batteryRam());
                 publishedBatteryRevision=machine->batteryRevision();
                 savedStateChanged=true;
@@ -1136,6 +1196,11 @@ void HostSession::work() {
             }
             if (machine && (!control || panelInput(command.action))) {
                 status = machine->faultMessage();
+                const auto edits=machine->soundEdits();
+                if (!active.edits || active.edits->bytes!=edits.bytes) {
+                    active.edits=std::make_shared<const SoundEdits>(edits);
+                    savedStateChanged=true;
+                }
                 if(publishedBatteryRevision!=machine->batteryRevision()) {
                     publishedBatteryRevision=machine->batteryRevision();
                     active.battery = std::make_shared<const BatteryRam>(machine->batteryRam());

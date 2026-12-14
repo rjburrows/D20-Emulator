@@ -23,7 +23,7 @@ juce_add_plugin(D20Emulator
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
     COPY_PLUGIN_AFTER_BUILD FALSE
     FORMATS ${D20_FORMATS})
-target_sources(D20Emulator PRIVATE PluginProcessor.cpp PluginEditor.cpp FrontPanel.cpp RomLoader.cpp StateCodec.cpp FloppyManager.cpp ToolsManager.cpp)
+target_sources(D20Emulator PRIVATE PluginProcessor.cpp PluginEditor.cpp FrontPanel.cpp UserDefault.cpp RomLoader.cpp StateCodec.cpp FloppyManager.cpp ToolsManager.cpp)
 target_compile_definitions(D20Emulator PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
 target_link_libraries(D20Emulator PRIVATE d20_machine d20_renderer d20_tools juce::juce_audio_utils juce::juce_cryptography
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
@@ -40,6 +40,7 @@ target_link_libraries(D20ShellTest PRIVATE D20Emulator d20_machine
 target_compile_definitions(D20ShellTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
 target_compile_definitions(D20ShellTest PRIVATE D20_CLI_FIXTURE="$<TARGET_FILE:D20CliFixture>")
 add_test(NAME juce_shell COMMAND D20ShellTest)
+add_test(NAME project_regressions COMMAND D20ShellTest --project-regressions)
 
 # The actual prepared-JUCE parsers and worker deadline, without ROMs or devices.
 # Kept separate so sanitizers need only the audio-device modules, not the editor.
@@ -76,4 +77,10 @@ if(APPLE)
             COMMAND /usr/bin/codesign --force --deep --sign - "$<TARGET_BUNDLE_DIR:${D20_BUNDLE_TARGET}>"
             VERBATIM)
     endforeach()
+endif()
+
+if(APPLE)
+    target_sources(D20ShellTest PRIVATE ../tests/hosted_click_mac.mm)
+    include(HostedMouse.cmake)
+    add_test(NAME hosted_click COMMAND D20ShellTest --hosted-click)
 endif()

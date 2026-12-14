@@ -204,7 +204,13 @@ FrontPanel::FrontPanel() {
     for (int n=0;n<8;++n) add(ids[n],labels[n],800+n*54,53);
 
 }
+void FrontPanel::cancelPresses() {
+    // Discard a missing mouse-up without disturbing a completed Command-click.
+    for (auto& button : buttons) button->cancelGesture();
+}
+
 void FrontPanel::releaseHeldButtons() {
+    cancelPresses();
     releaseKeyboard();
     if(heldButton && onHold) {
         const auto& held=*heldButton->binding;
@@ -217,7 +223,9 @@ void FrontPanel::update(const d20::MachineSnapshot& state, bool ready, unsigned 
     if(state.ticks<machine.ticks){partActivitySeen=false;partActivityUntil.fill(0);}
     for(unsigned i=0;i<9;++i){if(partActivitySeen&&state.partNoteStarts[i]>previousPartStarts[i])partActivityUntil[i]=now+180;previousPartStarts[i]=state.partNoteStarts[i];}
     const bool readyChanged=keyboardReady!=ready;
-    partActivitySeen=true;keyboardReady=ready;if(!ready)releaseKeyboard();
+    partActivitySeen=true;keyboardReady=ready;
+    if (readyChanged && !ready) releaseHeldButtons();
+    else if (!ready) releaseKeyboard();
     const bool lcdChanged=!machine.lcd.sameDisplay(state.lcd);
     const bool lampsChanged=machine.panelLeds!=state.panelLeds;
     machine = state;

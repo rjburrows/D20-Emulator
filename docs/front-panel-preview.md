@@ -139,7 +139,7 @@ volatile until written: Write, Internal/Card if a preset source has no
 internal destination yet, select the internal destination with Value, Enter,
 Write to lift protection once, then Enter to complete. Writing a new Tone
 slot does not automatically reassign the Timbre's Tone reference. Project
-state stores battery RAM; it does not snapshot volatile edit buffers.
+state stores battery RAM and the temporary timbre and tone for each melodic part.
 Empty card banks read as an unpopulated socket and ignore writes; card media
 is not implemented.
 

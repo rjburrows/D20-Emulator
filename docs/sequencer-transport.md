@@ -99,7 +99,7 @@ bridge and host queues are reused. Original firmware determines pattern-change
 and stop scheduling; no artificial instant-stop or host-side quantization is
 added. Tests allow the current pattern/measure to settle before asserting Stop.
 
-**Song/track recordings are currently temporary.** Host state saves ROM references, A/B battery RAM, master volume and an optional
+**Song/track recordings are currently temporary.** Host state saves ROM references, A/B battery RAM, temporary melodic sounds, master volume and an optional
 floppy snapshot; C-board sequencer RAM/live position are not directly serialized.
 Native floppy Save/Load and full host SysEx are implemented. Save a Song/All
 to the floppy before project save, then load it through the original panel

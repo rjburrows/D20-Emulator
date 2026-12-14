@@ -23,7 +23,7 @@ class PackagingTests(unittest.TestCase):
 
     def test_rejects_data_and_extensionless_rom_hash(self):
         for name in ("ROM.BIN", "song.mid", "backup.333", "patch.syx", "r15179879.ic33",
-                     "rom-locations.xml", "other.zip", "media/data.txt"):
+                     "rom-locations.xml", "personal.defaultstate", "start-with-default", ".writer.lock", "other.zip", "media/data.txt"):
             with self.subTest(name=name):
                 path = self.root / name
                 path.parent.mkdir(parents=True, exist_ok=True)

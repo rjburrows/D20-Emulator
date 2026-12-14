@@ -5,6 +5,7 @@
 #include "FloppyManager.h"
 #include "ToolsManager.h"
 #include "IncomingNotes.h"
+#include "UserDefault.h"
 class D20Processor final : public juce::AudioProcessor,private juce::MidiInputCallback, private juce::Timer {
 public:
     explicit D20Processor(juce::File recoveryFolder = {});
@@ -32,6 +33,8 @@ public:
     void getStateInformation(juce::MemoryBlock&) override;
     void setStateInformation(const void*, int) override;
     void restoreState(const void* bytes, int size, const juce::String& fileName);
+    bool defaultReady(const d20::HostSession::View&) const;
+    juce::String changeDefault(d20::startup::Action, bool confirmed=false);
     bool loadFolders(const juce::File& firmware, const juce::File& presets);
     d20::HostSession session;
     std::shared_ptr<FloppyManager> floppies;
@@ -42,8 +45,14 @@ public:
     bool showKeyboard = true; // Message-thread UI preference; survives editor reopening only.
     IncomingNotes::Keys consumeIncomingNotes() noexcept { return incomingNotes.consume(); }
 private:
+    friend struct D20MidiInputTest;
+    void selectSysexSource(const juce::String&);
     void timerCallback() override;
-    std::uint64_t notifiedImports = 0;
+    bool watchesProject() const noexcept {
+        return wrapperType==wrapperType_AudioUnit || wrapperType==wrapperType_VST3;
+    }
+    std::uint64_t notifiedImports = 0, notifiedSounds = 0;
+    bool watchingImport = false;
     unsigned collectMidi(const juce::MidiBuffer&, int samples);
     void submitBlock(unsigned rejected);
     void deliverMidi(juce::MidiBuffer&, unsigned samples);

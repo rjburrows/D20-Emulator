@@ -33,6 +33,7 @@ public:
         bool romLoading=false, restoringState=false, physicalFloppyWrite=false;
         // A value of zero means a previous state exists without a save timestamp.
         std::optional<std::int64_t> previousStateTime;
+        SessionState::Startup startup=SessionState::Startup::initialized;
         std::string previousStateFile;
         unsigned masterVolume=1023;
         unsigned audioSampleRate=0, audioBlockFrames=0, peakRenderMicros=0, peakWaitMicros=0, peakAudioQueue=0, peakRenderedQueue=0, peakMidiQueue=0;
@@ -52,7 +53,8 @@ public:
     using RendererFactory = std::function<std::unique_ptr<SoundRenderer>(const Firmware&)>;
     using DefaultsReader=std::function<SessionState()>;
     using DefaultsWriter=std::function<void(const SessionState&,bool)>;
-    explicit HostSession(Loader loader = {}, RendererFactory renderer = {}, unsigned romTimeoutMs=10000,DefaultsReader defaultsReader={},DefaultsWriter defaultsWriter={},SharedLoader startupLoader=nullptr);
+    explicit HostSession(Loader loader = {}, RendererFactory renderer = {}, unsigned romTimeoutMs=10000,DefaultsReader defaultsReader={},DefaultsWriter defaultsWriter={},SharedLoader startupLoader=nullptr,
+                         std::function<void(SessionState&)> startupReader={});
     ~HostSession();
     HostSession(const HostSession&) = delete;
     HostSession& operator=(const HostSession&) = delete;
@@ -74,15 +76,20 @@ public:
     void sysexAssemblyError(const std::string&);
     void resetSysexInput();
     void setSafeSysexPacing(bool);
-    void sysexSourceChanged();
+    void sysexSourceChanged(bool directOnly = false);
+    unsigned sysexRoute() const noexcept { return inputRoute.load(std::memory_order_acquire); }
+    static bool directOnly(unsigned route) noexcept { return (route & 1u) != 0; }
     void setSysexOutput(DirectSysexOutput::Sink);
     bool awaitDirectSysexOutput(std::chrono::milliseconds timeout) { return directSysex.awaitDrained(timeout); }
     std::vector<Byte> capturedSysex() const;
     void clearSysexCapture();
     bool readMidi(MidiMessage&,std::uint64_t gen,std::uint64_t stream,std::uint64_t end,unsigned latency,unsigned& byteBudget) noexcept;
+    std::uint64_t soundRevision() const noexcept { return soundChanges.load(std::memory_order_acquire); }
+    std::shared_ptr<const SessionState> soundSnapshot() const;
     std::shared_ptr<const SessionState> savedState() const;
     std::future<std::shared_ptr<const ToolsMemory>> toolsSnapshot();
     void cancelRomLoad();
+    void rejectProjectState(const std::string&);
     void reportError(const std::string& message);
     View view() const;
     std::uint64_t startStream(bool running=true);
@@ -111,6 +118,7 @@ private:
     bool quitting = false;
     Loader loader;
     SharedLoader startupLoader;
+    std::function<void(SessionState&)> readStartup;
     RendererFactory rendererFactory;
     unsigned romTimeoutMs;
     DefaultsReader defaultsReader;
@@ -127,6 +135,10 @@ private:
     std::function<void(const FloppyState&)> floppyWriter;
     unsigned pendingImportCount=0; // Protected by mutex.
     unsigned pendingKeyboardCount=0; // Commands plus scheduled scanner edges; protected by mutex.
+    // Odd generations reserve SysEx for the direct AU port. A new generation
+    // invalidates host echoes still waiting in the audio queue.
+    std::atomic<std::uint64_t> soundChanges{0};
+    std::atomic<unsigned> inputRoute{0};
     SysexInput sysexInput; // Selected-port FIFO; protected by mutex.
     bool sysexWake=false,sysexResetPending=false,sysexFileInFlight=false;
     std::unique_ptr<SpscRing<RenderedAudio,129>> outputQueue=std::make_unique<SpscRing<RenderedAudio,129>>();

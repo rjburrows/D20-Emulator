@@ -10,6 +10,11 @@
 
 namespace d20 {
 using BatteryRam = std::array<Byte, 0x8000>;
+// Eight melodic parts. Exclude padding, controllers and CPU scratch space.
+struct SoundEdits {
+    static constexpr unsigned timbreSize=10, toneSize=246, parts=8;
+    std::array<Byte,parts*(timbreSize+toneSize)> bytes{};
+};
 // Immutable copy made only by the machine owner at an instruction boundary.
 // Not a CPU restore format or a replacement for native firmware Save/Load.
 struct ToolsMemory {
@@ -84,6 +89,8 @@ public:
     unsigned queuedKeyboardKeys() const noexcept; // Machine-owner thread only.
     // Owner-thread hot-path access; avoids copying LCD/diagnostic state.
     std::uint64_t ticks() const noexcept;
+    SoundEdits soundEdits() const;
+    void restoreSoundEdits(const SoundEdits&);
     BatteryRam batteryRam() const;
     std::uint64_t batteryRevision() const noexcept;
     const std::string& faultMessage() const noexcept { return fault; }

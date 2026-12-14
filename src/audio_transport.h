@@ -30,12 +30,14 @@ struct AudioBlock {
     std::uint64_t ticket = 0, queuedMicros = 0;
     unsigned sampleRate = 0, samples = 0;
     std::uint64_t sampleStart = 0;
+    unsigned sysexRoute = 0;
     bool realtime = false;
     unsigned count = 0;
     std::array<MidiEvent, 128> events{};
     unsigned byteCount=0;
     std::array<std::uint8_t,8192> bytes{};
     void copyUsedFrom(const AudioBlock& other) noexcept {
+        sysexRoute = other.sysexRoute;
         generation=other.generation; stream=other.stream; start=other.start; end=other.end;
         ticket=other.ticket; queuedMicros=other.queuedMicros; sampleRate=other.sampleRate; samples=other.samples;
         sampleStart=other.sampleStart; realtime=other.realtime; count=other.count; byteCount=other.byteCount;

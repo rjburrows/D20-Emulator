@@ -36,18 +36,27 @@ D20Processor::D20Processor(juce::File recoveryFolder) : AudioProcessor(BusesProp
     }, [](const d20::Firmware& f) -> std::unique_ptr<d20::SoundRenderer> {
         return f.pcm ? std::make_unique<d20::LaRenderer>(f) : nullptr;
     },10000,[]{return d20::loadRomLocations();},[](const d20::SessionState& state,bool replace){d20::saveRomLocations(state,replace);},
-      [](const d20::SessionState& state){return readSessionRoms(state, true);}) {
+      [](const d20::SessionState& state){return readSessionRoms(state, true);},d20::startup::applyStartup) {
     floppies=std::make_shared<FloppyManager>(session,std::move(recoveryFolder));
     tools=std::make_shared<ToolsManager>(session);
     std::weak_ptr<FloppyManager> weak=floppies;
     session.setFloppyWriter([weak](const d20::FloppyState& media){if(auto manager=weak.lock())manager->persist(media);});
     session.submit(d20::HostSession::Action::Defaults);
+    if (watchesProject()) startTimer(100);
 }
 D20Processor::~D20Processor(){stopTimer();if(tools)tools->stop();sysexInput.reset();session.setSysexOutput({});session.setFloppyWriter({});if(floppies)floppies->stop();}
 bool D20Processor::setSysexMidiInput(const juce::String& identifier){
     auto input=identifier.isEmpty()?nullptr:juce::MidiInput::openDevice(identifier,this);
     if(identifier.isNotEmpty()&&!input)return false;
-    sysexInput=std::move(input);session.sysexSourceChanged();sysexInputId=identifier;if(sysexInput)sysexInput->start();return true;
+    sysexInput = std::move(input);
+    selectSysexSource(identifier);
+    if (sysexInput) sysexInput->start();
+    return true;
+}
+
+void D20Processor::selectSysexSource(const juce::String& identifier) {
+    sysexInputId = identifier;
+    session.sysexSourceChanged(wrapperType == wrapperType_AudioUnit && identifier.isNotEmpty());
 }
 bool D20Processor::setSysexMidiOutput(const juce::String& identifier){
     auto output=identifier.isEmpty()?nullptr:juce::MidiOutput::openDevice(identifier);
@@ -94,25 +103,38 @@ void D20Processor::prepareToPlay(double hz, int maxBlock) {
 void D20Processor::releaseResources() { prepared = false; incomingNotes.reset(); session.startStream(false); }
 bool D20Processor::importSysexFile(const juce::File& file) {
     if (!tools->importSysexFile(file)) return false;
+    watchingImport = true;
     startTimer(75);
     return true;
 }
 
 void D20Processor::timerCallback() {
+    // Only poll an atomic counter while idle. Coalesce worker changes on the
+    // message thread, including direct MIDI when the editor is closed.
+    const auto revision = session.soundRevision();
+    if (!watchingImport && revision == notifiedSounds) return;
     const auto file = tools->sysexFileView();
     if (file.busy) return;
     const auto view = session.view();
     if (view.queuedSysexFiles || view.sysexInput.inFlight) return;
-    stopTimer();
-    if (notifiedImports == file.acceptedCount) return;
+    watchingImport = false;
+    if (!watchesProject()) stopTimer();
+    if (notifiedImports == file.acceptedCount && notifiedSounds == revision) return;
+    notifiedSounds = revision;
     notifiedImports = file.acceptedCount;
     updateHostDisplay(juce::AudioProcessor::ChangeDetails{}.withNonParameterStateChanged(true));
 }
 
 unsigned D20Processor::collectMidi(const juce::MidiBuffer& midi, int samples) {
     unsigned rejected=0;
+    block.sysexRoute = session.sysexRoute();
+    const bool directOnly = d20::HostSession::directOnly(block.sysexRoute);
     for (const auto metadata : midi) {
         const auto size = metadata.numBytes;
+        // Logic may echo fragments or whole packets from the same IAC bus.
+        // Ignore these before validation and before consuming any event slots.
+        if (directOnly && size > 0 && (metadata.data[0] == 0xf0 || metadata.data[0] == 0xf7))
+            continue;
         if (block.count == block.events.size()
             || (size > 3 && block.byteCount + unsigned(size) > block.bytes.size())
             || !d20::validHostMidi(metadata.data, size)
@@ -208,15 +230,21 @@ void D20Processor::restoreState(const void* bytes, int size, const juce::String&
     constexpr char legacy[] = "D20-SHELL-1";
     if (bytes && size == sizeof(legacy) && std::memcmp(bytes, legacy, sizeof(legacy)) == 0) return;
     try {
+        const bool resume=wrapperType==wrapperType_Standalone && std::exchange(standaloneStartup,false)
+                          && fileName.isEmpty();
+        if (resume && !d20::startup::resumeOnLaunch()) return;
         auto state = d20::decodeState(bytes, size);
+        if (resume && !state.battery && state.firmwareFolder.empty() && state.presetFolder.empty()) return;
         state.loadedFileName = fileName.replaceCharacters("\r\n\t", "   ").toStdString();
-        if (wrapperType == wrapperType_Standalone && std::exchange(standaloneStartup, false)
-            && fileName.isEmpty() && state.savedAtMs == 0)
+        if (resume && state.savedAtMs == 0)
             state.savedAtMs = standaloneSettingsFile().getLastModificationTime().toMilliseconds();
         auto restored = std::make_shared<const d20::SessionState>(std::move(state));
         if (!session.submit(d20::HostSession::Action::Restore, {}, std::move(restored)))
             session.reportError("Could not queue restored session");
-    } catch (const std::exception& error) { session.reportError(error.what()); }
+    } catch (const std::exception& error) {
+        if (watchesProject()) session.rejectProjectState(error.what());
+        else session.reportError(error.what());
+    }
 }
 void d20::loadStandaloneStateFile(juce::AudioProcessor& processor, const juce::MemoryBlock& bytes,
                                   const juce::File& file) {

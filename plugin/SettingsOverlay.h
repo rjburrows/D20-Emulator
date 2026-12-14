@@ -41,13 +41,13 @@ public:
     }
     void resized()override {
         const auto box=card();
-        for(unsigned i=0;i<3;++i){tabs[i].setBounds(box.getX()+24+int(i)*230,box.getY()+54,220,32);panes[i].setBounds(box.getX()+24,box.getY()+106,692,318);}
-        message.setBounds(box.getX()+24,box.getY()+432,692,44);
+        for(unsigned i=0;i<3;++i){tabs[i].setBounds(box.getX()+24+int(i)*((box.getWidth()-48)/3),box.getY()+54,(box.getWidth()-48)/3-10,32);panes[i].setBounds(box.getX()+24,box.getY()+106,box.getWidth()-48,318);}
+        message.setBounds(box.getX()+24,box.getY()+432,box.getWidth()-48,44);
         closeButton.setBounds(box.getRight()-134,box.getBottom()-40,110,28);
     }
 private:
-    juce::Rectangle<int> card()const{return {(getWidth()-740)/2,(getHeight()-520)/2,740,520};}
-    void select(unsigned i){selected=std::min(i,2u);for(unsigned n=0;n<3;++n){panes[n].setVisible(n==selected);tabs[n].setToggleState(n==selected,juce::dontSendNotification);}repaint();}
+    juce::Rectangle<int> card()const{const int width=selected==0?1100:740;return {(getWidth()-width)/2,(getHeight()-520)/2,width,520};}
+    void select(unsigned i){selected=std::min(i,2u);for(unsigned n=0;n<3;++n){panes[n].setVisible(n==selected);tabs[n].setToggleState(n==selected,juce::dontSendNotification);}resized();repaint();}
     inline static const std::array<juce::String,3> names{"Config","SysEx","Floppy"};
     unsigned selected=0;
     std::function<void()> onClose;

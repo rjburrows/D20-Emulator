@@ -27,7 +27,7 @@ inline void romLocationsTest(const juce::File& firmware,const juce::File& preset
         const auto* label=dynamic_cast<const juce::Label*>(editor->findChildWithID("panel.status"));
         const auto expectedDate=juce::Time(project.savedAtMs).formatted("%d %b %Y %H:%M:%S");
         const juce::String expectedAudio=restoredView.reverbReady ? "LA32 + BOSS Reverb Running" : "Dry LA32 Running";
-        check(label && label->getText() == expectedAudio + "  |  Loaded Previous state from " + expectedDate, "front-panel restore timestamp or audio status missing");
+        check(label && label->getText() == "D20 Ready | " + expectedAudio + " | Loaded Previous state from " + expectedDate, "front-panel restore timestamp or audio status missing");
     }
     auto legacyProject=project;
     legacyProject.savedAtMs=0;
@@ -45,7 +45,7 @@ inline void romLocationsTest(const juce::File& firmware,const juce::File& preset
         std::unique_ptr<juce::AudioProcessorEditor> editor(restored.createEditor());
         const auto* label=dynamic_cast<const juce::Label*>(editor->findChildWithID("panel.status"));
         const juce::String expectedAudio=fromFile.reverbReady ? "LA32 + BOSS Reverb Running" : "Dry LA32 Running";
-        check(label && label->getText() == expectedAudio + "  |  Loaded Previous state from Live Set & Sounds.d20state",
+        check(label && label->getText() == "D20 Ready | " + expectedAudio + " | Loaded Previous state from Live Set & Sounds.d20state",
               "file restore status lost its basename or audio status");
     }
     juce::MemoryBlock resaved;

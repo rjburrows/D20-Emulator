@@ -1,6 +1,6 @@
 # Development plan
 
-**Current build: 0.1.56, experimental preview.** This document retains chronological checkpoints;
+**Current build: 0.1.57, experimental preview.** This document retains chronological checkpoints;
 older “pending” statements apply to their named versions. Current contracts,
 review findings and memory/function cross-references are in
 [the validation audit](validation-audit.md). AU on macOS is also a release target.
@@ -1777,3 +1777,19 @@ setup, status messages and recovery. See the
 - Tools shares up to four file readers across instances. Idle readers retire
   after five seconds. Tools publishes individual exports with a same-volume
   operation that refuses to replace an existing destination.
+
+## Shared startup sounds and DAW recall (0.1.57)
+
+- [Startup default](startup-defaults.md) shares a private, firmware-specific
+  sound and volume snapshot across standalone, AU and VST3. Standalone can
+  resume its previous session or start with the configured default.
+- [Project recall](session-persistence.md) preserves temporary timbres and tones
+  for all eight melodic parts. The processor reports sound edits even when the
+  editor is closed. Host state takes priority over asynchronous startup.
+- Logic users can select a direct [IAC input](sysex-input.md) to avoid duplicate
+  or incomplete AU host SysEx. Host notes and channel controls remain active.
+- [macOS editor fixes](hosted-mouse.md) preserve the host's initial responder,
+  reject foreign clicks and clear interrupted gestures.
+- Public tests exercise competing default writers, project recall, delayed
+  MIDI and editor lifecycle without private files. Packaging excludes user
+  defaults and uses updated GitHub Actions for the Node 24 transition.

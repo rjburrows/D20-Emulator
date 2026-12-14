@@ -15,7 +15,7 @@ public:
     void mouseDrag(const juce::MouseEvent&) override;
     void mouseUp(const juce::MouseEvent&) override;
     void focusLost(FocusChangeType) override {releaseKeyboard();}
-    void visibilityChanged() override {if(!isShowing())releaseKeyboard();}
+    void visibilityChanged() override {if(!isShowing())releaseHeldButtons();}
     void releaseKeyboard();
     static int keyboardNoteAt(juce::Point<float>);
     bool partActive(unsigned part)const{return part<9&&partActivityUntil[part]>juce::Time::getMillisecondCounterHiRes();}
@@ -28,6 +28,7 @@ public:
     std::function<bool(unsigned,unsigned,const d20::PanelBinding*)> onKey;
     std::function<void(unsigned)> onValue, onVolume;
 private:
+    void cancelPresses();
     class PanelButton final : public juce::TextButton {
     public:
         PanelButton(const juce::String& text,const d20::PanelBinding* matrixBinding)
@@ -37,9 +38,41 @@ private:
         void setLamp(d20::Byte value) {if(lamp!=value){lamp=value;repaint();}}
         void setActivity(bool value){if(activity!=value){activity=value;repaint();}}
         bool held=false, latchGesture=false;
-        void mouseDown(const juce::MouseEvent& e) override {latchGesture=e.mods.isCtrlDown()||e.mods.isCommandDown();TextButton::mouseDown(e);}
-        void mouseUp(const juce::MouseEvent& e) override {TextButton::mouseUp(e);latchGesture=false;}
+        void cancelGesture() {
+            pressing = latchGesture = false;
+            if (isDown()) setState(buttonNormal);
+        }
+        void mouseDown(const juce::MouseEvent& e) override {
+            if (!isEnabled() || !e.mods.isLeftButtonDown()) return;
+            auto* panel = findParentComponentOfClass<FrontPanel>();
+            if (panel) panel->cancelPresses();
+            pressing = true;
+            latchGesture = e.mods.isCtrlDown() || e.mods.isCommandDown();
+            TextButton::mouseDown(e);
+        }
+        void mouseDrag(const juce::MouseEvent& e) override {
+            if (pressing) TextButton::mouseDrag(e);
+        }
+        void mouseUp(const juce::MouseEvent& e) override {
+            if (!pressing || !isEnabled() || !getLocalBounds().contains(e.getPosition())) {
+                cancelGesture();
+                return;
+            }
+            pressing = false;
+            juce::Component::SafePointer<PanelButton> safe(this);
+            TextButton::mouseUp(e);
+            if (safe) safe->latchGesture = false;
+        }
+        void focusLost(FocusChangeType cause) override {
+            cancelGesture();
+            TextButton::focusLost(cause);
+        }
+        void enablementChanged() override {
+            if (!isEnabled()) cancelGesture();
+            TextButton::enablementChanged();
+        }
     private:
+        bool pressing = false;
         d20::Byte lamp=0;bool activity=false;
     };
     class ValueSlider final : public juce::Slider {

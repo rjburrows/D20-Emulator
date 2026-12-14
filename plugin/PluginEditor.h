@@ -11,6 +11,9 @@ public:
     void resized() override;
 private:
     void timerCallback() override;
+    void visibilityChanged() override {
+        if (!isShowing()) panel.releaseHeldButtons();
+    }
     void showSettings(unsigned);
     void closeSettings();
     void updateEditorSize();
@@ -26,6 +29,17 @@ private:
     void showTools(unsigned operation);
     void toolsFile(unsigned operation);
     D20Processor& d20Processor;
+    void bindDefaults();
+    void refreshDefaults();
+    friend struct D20DialogTest;
+    std::function<void(int)> defaultResponse(d20::startup::Action, bool confirmed);
+    void defaultAction(d20::startup::Action);
+    juce::ComboBox startupMode, standaloneMode;
+    juce::Label defaultHeading, defaultSummary;
+    juce::TextButton saveDefault{"Save Current State as Default"};
+    juce::TextButton restoreDefault{"Restore User Default"}, clearDefault{"Clear Default"};
+    d20::startup::DefaultInfo defaultState;
+    bool defaultsVisible=false, confirming=false;
     juce::ComboBox zoom, floppyDrive;
     juce::Label zoomLabel;
     juce::ToggleButton showKeyboard{"Show keyboard and bender"};

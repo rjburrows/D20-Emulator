@@ -9,6 +9,17 @@ client's assembly on **Reset input**. It fixes the stock-JUCE limitation found
 in 0.1.37. See [native MIDI boundary](native-sysex-boundary.md) for the exact
 limits, recipe and tests. Stop the sender before resetting/replaying.
 
+## Input priority
+
+In the **Audio Unit**, selecting a direct **SysEx MIDI In** port makes it the
+only live SysEx source. The AU ignores host copies and fragments before they
+can consume MIDI event slots or stop a direct transfer. Select **None** to
+receive host SysEx again. Allow a transfer to finish before switching ports.
+
+Host notes, CCs, program changes and pitch bend continue normally. File loads,
+capture and MIDI Out are independent of this choice. Run file imports separately
+from live dumps. In standalone and VST3, use one live SysEx route at a time.
+
 ## Selected MIDI port
 
 Open **SysEx**, select the source (for example a Logic virtual MIDI source),
@@ -78,7 +89,8 @@ IAC to the emulator's direct SysEx input.
    **Safe incoming SysEx pacing (120 ms)** enabled. Leave **SysEx MIDI Out**
    at **None** for a one-way dump. The Logic track's **MIDI Input** selector
    feeds Logic's instrument-track path. The selector inside the AU opens
-   the direct SysEx port. If the bus was enabled after the editor opened,
+   the direct SysEx port. With that port selected, duplicate or truncated
+   copies from Logic are ignored. If the bus was enabled after the editor opened,
    close and reopen the editor to refresh its device list. Port selections
    last for the current plug-in instance, so reselect the bus after
    reopening the project.
@@ -130,7 +142,7 @@ and protection steps remain in [SysEx operation](sysex-midi.md).
   gaps, persistent errors, cancellation/new-stream admission and source changes.
 - Actual JUCE processor/original D-20 ROMs receive 64 write/query pairs as one
   compressed burst. Every firmware reply matches in order, with changing block
-  sizes and zero UART overruns. Duplicate host routing produces a diagnosis.
+  sizes and zero UART overruns. Overlapping sources outside the AU priority rule produce a diagnosis.
 - The original confirmed All loader receives all **166** native dump packets
   at the selected-port adapter entry in one zero-gap burst. Native dump after
   native load returns every packet byte-for-byte, with zero UART overruns.

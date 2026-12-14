@@ -112,6 +112,28 @@ void Machine::setReverbHandler(std::function<void(const ReverbEvent&)> handler) 
 void Machine::setReserveHandler(std::function<void(const ReserveEvent&)> handler) {state->reserves.handler=std::move(handler);}
 void Machine::setMasterTuneHandler(std::function<void(const MasterTuneEvent&)> handler) { state->masterTune.handler=std::move(handler); }
 std::uint64_t Machine::batteryRevision() const noexcept { return state->main.batteryRevision; }
+SoundEdits Machine::soundEdits() const {
+    SoundEdits result;
+    const auto& ram=state->main.fixedRam;
+    auto out=result.bytes.begin();
+    for(unsigned part=0; part<SoundEdits::parts; ++part)
+        out=std::copy_n(ram.begin()+part*16,SoundEdits::timbreSize,out);
+    std::copy_n(ram.begin()+0x1e4,SoundEdits::parts*SoundEdits::toneSize,out);
+    return result;
+}
+
+// Project recall only, after firmware boot and before the first audio block.
+void Machine::restoreSoundEdits(const SoundEdits& edits) {
+    auto& ram=state->main.fixedRam;
+    auto in=edits.bytes.begin();
+    for(unsigned part=0; part<SoundEdits::parts; ++part) {
+        std::copy_n(in,SoundEdits::timbreSize,ram.begin()+part*16);
+        in+=SoundEdits::timbreSize;
+        state->parts.observe(0xc002+part*16,state->mainTime,ram);
+    }
+    std::copy(in,edits.bytes.end(),ram.begin()+0x1e4);
+}
+
 BatteryRam Machine::batteryRam() const { return state->main.batteryRam; }
 std::uint64_t Machine::ticks() const noexcept { return state->ticks(); }
 std::shared_ptr<const ToolsMemory> Machine::toolsMemory(std::uint64_t generation) const {

@@ -16,10 +16,14 @@ juce::String panelStatus(const d20::HostSession::View& view, const juce::String&
     if (view.romLoading) return "Reading and verifying ROM files...";
     if (view.busy) return "Running firmware...";
     const juce::String state(view.status);
-    if (view.previousStateTime && view.audioStatus != d20::HostSession::AudioStatus::Unavailable) {
+    if (view.loaded && view.machine.fault.empty() && view.audioStatus != d20::HostSession::AudioStatus::Unavailable) {
         const juce::String renderer = view.reverbReady ? "LA32 + BOSS Reverb" : "Dry LA32";
-        return renderer + (view.audioStatus == d20::HostSession::AudioStatus::Running ? " Running" : " preview ready")
-            + "  |  Loaded " + previousStateDescription(view);
+        auto text = "D20 Ready | " + renderer +
+            (view.audioStatus == d20::HostSession::AudioStatus::Running ? " Running" : " preview ready");
+        if (view.previousStateTime) return text + " | Loaded " + previousStateDescription(view);
+        if (view.startup==d20::SessionState::Startup::user) return text + " | Loaded User Default";
+        if (view.startup==d20::SessionState::Startup::invalid) return text + " | Initialised Memory (invalid user default)";
+        return text + " | Initialised Memory";
     }
     return state;
 }
@@ -62,6 +66,7 @@ D20Editor::D20Editor(D20Processor& p) : AudioProcessorEditor(p), d20Processor(p)
     showKeyboard.onClick=[this]{d20Processor.showKeyboard=showKeyboard.getToggleState();updateEditorSize();};
     showKeyboard.setTooltip("Hide the keybed and bender; keep the panel and floppy drive. Applies to this instance while open.");
     settings->page(0).addAndMakeVisible(zoom);settings->page(0).addAndMakeVisible(zoomLabel);
+    bindDefaults();
     zoom.setEditableText(false);
     zoom.setComponentID("view.zoom");zoomLabel.setText("Zoom",juce::dontSendNotification);
     for(int percent=75;percent<=250;percent+=25)zoom.addItem(juce::String(percent)+"%",percent);
@@ -75,7 +80,9 @@ D20Editor::D20Editor(D20Processor& p) : AudioProcessorEditor(p), d20Processor(p)
     for(auto* label:{&floppyDetails,&floppyHelp,&fluxStatus})settings->page(2).addAndMakeVisible(label);
     for(auto* label:{&configPaths,&fluxStatus,&diagnostics,&sysexHelp,&captureStatus,&floppyDetails,&floppyHelp}){label->setColour(juce::Label::textColourId,juce::Colours::lightgrey);label->setFont(juce::FontOptions(13.0f));label->setJustificationType(juce::Justification::topLeft);label->setMinimumHorizontalScale(1.0f);}
     diagnostics.setFont(juce::FontOptions(12.0f));
-    sysexHelp.setText("Use one SysEx route at a time. Safe pacing may delay faster playback. An input error stops queued packets until Reset input; replay the complete transfer.",juce::dontSendNotification);
+    sysexHelp.setText(p.wrapperType == juce::AudioProcessor::wrapperType_AudioUnit
+        ? "A selected port takes priority over AU host SysEx. Choose None for host SysEx. Notes and controllers still come from the host."
+        : "Use one SysEx route at a time. Safe pacing may delay faster playback. An input error stops queued packets until Reset input; replay the complete transfer.",juce::dontSendNotification);
     floppyHelp.setText("FluxEngine creates the .img.files companion folder and lets Refresh Floppy import edits from it.",juce::dontSendNotification);
     firmware.setTooltip("Validated ROM locations are remembered for new instances. Saved projects keep their own locations.");presets.setTooltip(firmware.getTooltip());
     boot.setTooltip("Cold boot initializes factory sound RAM. Save your sounds before using it.");warm.setTooltip("Restart firmware while retaining sound RAM.");
@@ -89,7 +96,10 @@ D20Editor::D20Editor(D20Processor& p) : AudioProcessorEditor(p), d20Processor(p)
     sysexIn.setSelectedId(1,juce::dontSendNotification);sysexOut.setSelectedId(1,juce::dontSendNotification);
     for(int i=0;i<midiInputs.size();++i)if(midiInputs[i].identifier==p.sysexInputId)sysexIn.setSelectedId(i+2,juce::dontSendNotification);
     for(int i=0;i<midiOutputs.size();++i)if(midiOutputs[i].identifier==p.sysexOutputId)sysexOut.setSelectedId(i+2,juce::dontSendNotification);
-    sysexIn.setTooltip("Optional direct SysEx input. Ordinary notes continue through the host MIDI input.");
+    const bool au = p.wrapperType == juce::AudioProcessor::wrapperType_AudioUnit;
+    sysexIn.setTooltip(au
+        ? "Select an IAC bus or MIDI port to receive SysEx only from that port. Select None for AU host SysEx. Notes, controllers, program changes and pitch bend still come from the host."
+        : "Optional direct SysEx input. Ordinary notes continue through the host MIDI input.");
     sysexOut.setTooltip("Optional direct SysEx output, independent of host routing. Ports stay selected until this instance closes.");
     sysexIn.onChange=[this]{const int i=sysexIn.getSelectedId()-2;loadError=d20Processor.setSysexMidiInput(i>=0?midiInputs[i].identifier:juce::String{})?juce::String{}:"Could not open SysEx MIDI input";};
     sysexOut.onChange=[this]{const int i=sysexOut.getSelectedId()-2;loadError=d20Processor.setSysexMidiOutput(i>=0?midiOutputs[i].identifier:juce::String{})?juce::String{}:"Could not open SysEx MIDI output";};
@@ -200,7 +210,7 @@ D20Editor::~D20Editor(){
     stopTimer();panel.releaseHeldButtons();chooser.reset();if(toolsDialog)toolsDialog->close();toolsDialog.reset();if(settings)settings->close();settings.reset();
     if(pickerActive)anyPickerActive.store(false,std::memory_order_release);
 }
-void D20Editor::showSettings(unsigned page){if(pickerActive)return;panel.releaseHeldButtons();settings->show(page);updateEditorSize();timerCallback();}
+void D20Editor::showSettings(unsigned page){if(pickerActive)return;panel.releaseHeldButtons();defaultsVisible=false;settings->show(page);updateEditorSize();timerCallback();}
 void D20Editor::closeSettings(){if(pickerActive)return;settings->close();updateEditorSize();grabKeyboardFocus();}
 void D20Editor::updateEditorSize(){
     panel.setKeyboardVisible(d20Processor.showKeyboard);
@@ -428,9 +438,19 @@ void D20Editor::timerCallback() {
     status.setText(panelStatus(current, loadError), juce::dontSendNotification);
     status.setTooltip(status.getText());
     updateFloppyControls(floppy, media);
+    if (!settings->isVisible() || settings->selectedPage()!=0) defaultsVisible=false;
     if(!settings->isVisible())return;
     switch(settings->selectedPage()){
-    case 0:
+    case 0: {
+        if (!defaultsVisible) refreshDefaults();
+        const bool available=!confirming && !current.busy && !pickerActive;
+        const bool ready=available && current.loaded && d20Processor.defaultReady(current)
+                         && !floppy.busy && !current.machine.floppyBusy && !current.physicalFloppyWrite;
+        startupMode.setEnabled(available && defaultState.valid);
+        saveDefault.setEnabled(ready);
+        restoreDefault.setEnabled(ready && defaultState.valid);
+        clearDefault.setEnabled(available && defaultState.exists);
+        standaloneMode.setEnabled(available);
         for (auto* button : {&boot, &warm}) button->setEnabled(current.loaded && !current.busy);
         firmware.setEnabled(!current.busy&&!anyPickerActive.load()); presets.setEnabled(!current.busy&&!anyPickerActive.load());
         cancelRom.setEnabled(current.romLoading);
@@ -444,6 +464,7 @@ void D20Editor::timerCallback() {
             settings->setMessage(current.romDefaultsMessage.empty() || !current.romLoadError.empty()
                 ? status.getText() : juce::String(current.romDefaultsMessage));
         break;
+    }
     case 1: {
         const auto sysexFile = d20Processor.tools->sysexFileView();
         importSysex.setEnabled(current.loaded&&!current.busy&&!sysexFile.busy);clearCapture.setEnabled(current.loaded);exportSysex.setEnabled(current.capturedSysexBytes>0);
@@ -532,4 +553,85 @@ void D20Editor::toolsFile(unsigned operation){
         else if(operation==4)d20Processor.tools->exportD110(file,d110Options);
         else{toolsFactory=file;toolsDialog->factoryLabel.setText(file.getFileName()+" (validated during export)",juce::dontSendNotification);}
     });
+}
+
+void D20Editor::bindDefaults() {
+    const auto place=[this](juce::Component& control,const char* id,int x,int y,int w,int h) {
+        settings->page(0).addAndMakeVisible(control);
+        control.setComponentID(id);
+        control.setBounds(x,y,w,h);
+    };
+    place(defaultHeading,"default.heading",718,0,334,20);
+    defaultHeading.setText("Startup default",juce::dontSendNotification);
+    defaultHeading.setColour(juce::Label::textColourId,juce::Colour(0xff9ccfc2));
+    place(startupMode,"default.mode",718,26,334,30);
+    place(defaultSummary,"default.summary",718,64,334,43);
+    defaultSummary.setFont(juce::FontOptions(14.0f));
+    defaultSummary.setColour(juce::Label::textColourId,juce::Colours::lightgrey);
+    place(saveDefault,"default.save",718,124,334,32);
+    place(restoreDefault,"default.restore",718,166,185,32);
+    place(clearDefault,"default.clear",911,166,141,32);
+    startupMode.addItem("Initialised Memory (AcouPiano1)",1);
+    startupMode.addItem("User Default State",2);
+    startupMode.setTooltip("Shared by new AU and VST3 instances and standalone startup. DAW project recall takes priority.");
+    saveDefault.setTooltip("Save sound memory and volume for this firmware and enable the default. Floppy images are excluded.");
+    restoreDefault.setTooltip("Load the saved default into this instance, even when automatic loading is off.");
+    clearDefault.setTooltip("Delete the shared default for this firmware. Existing instances keep their sounds.");
+    using Action=d20::startup::Action;
+    startupMode.onChange=[this]{defaultAction(startupMode.getSelectedId()==2 ? Action::enable : Action::disable);};
+    saveDefault.onClick=[this]{defaultAction(Action::save);};
+    restoreDefault.onClick=[this]{defaultAction(Action::restore);};
+    clearDefault.onClick=[this]{defaultAction(Action::clear);};
+    if (d20Processor.wrapperType==juce::AudioProcessor::wrapperType_Standalone) {
+        place(standaloneMode,"default.standalone",718,238,334,30);
+        standaloneMode.addItem("On launch: Resume previous session",1);
+        standaloneMode.addItem("On launch: Use startup default",2);
+        standaloneMode.setTooltip("Choose how standalone starts. You can still load saved states manually.");
+        standaloneMode.onChange=[this]{
+            if (!d20::startup::setResumeOnLaunch(standaloneMode.getSelectedId()==1)) {
+                refreshDefaults();
+                juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
+                    "Startup default","Could not save the launch preference.","OK",settings.get());
+            }
+        };
+    }
+}
+
+void D20Editor::refreshDefaults() {
+    defaultsVisible=true;
+    d20::SessionState sound;
+    defaultState=d20::startup::read(d20::startup::path(),sound);
+    startupMode.setSelectedId(defaultState.enabled?2:1,juce::dontSendNotification);
+    if (standaloneMode.getParentComponent())
+        standaloneMode.setSelectedId(d20::startup::resumeOnLaunch()?1:2,juce::dontSendNotification);
+    juce::String text="Firmware 1.12 / 1.11   |   ";
+    if (defaultState.valid) text+="Saved "+juce::Time(defaultState.savedAt).formatted("%d %b %Y %H:%M");
+    else text+=defaultState.exists?"Invalid user default":"No user default saved";
+    defaultSummary.setText(text+"\nShared by AU, VST3 and standalone.",juce::dontSendNotification);
+}
+
+std::function<void(int)> D20Editor::defaultResponse(d20::startup::Action action,bool confirmed) {
+    juce::Component::SafePointer<D20Editor> safe(this);
+    return [safe,action,confirmed](int result) {
+        if (!safe) return;
+        safe->confirming=false;
+        juce::String error;
+        if (result) error=safe->d20Processor.changeDefault(action,confirmed);
+        safe->refreshDefaults();
+        safe->timerCallback();
+        if (error.isNotEmpty())
+            juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
+                "Startup default",error,"OK",safe->settings.get());
+    };
+}
+
+void D20Editor::defaultAction(d20::startup::Action action) {
+    using Action=d20::startup::Action;
+    const auto question=d20::startup::confirmation(action,defaultState.exists);
+    const auto apply=defaultResponse(action,question.isNotEmpty());
+    if (question.isEmpty()) return apply(1);
+    confirming=true;
+    timerCallback();
+    juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::WarningIcon,"Startup default",question,
+        action==Action::clear?"Delete":"Replace","Cancel",settings.get(),juce::ModalCallbackFunction::create(apply));
 }

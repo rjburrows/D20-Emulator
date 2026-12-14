@@ -98,3 +98,52 @@ The test uses isolated ROM settings and measures 1, 8 and 16 unloaded processors
 without editors or audio callbacks. Each row reports CPU time over two seconds
 and resident memory for the entire process. Compare runs on the same machine.
 Use a DAW with loaded ROMs for playback and latency measurements.
+
+### AU direct SysEx input
+
+The processor suite simulates an open AU port, malformed host fragments and
+more duplicate packets than the host block can hold. It checks channel MIDI,
+returning to None, checksum enforcement and the standalone and VST3 policies.
+Run just this check with `D20ShellTest --au-sysex`.
+
+For the optional local recording test use
+`D20ShellTest --au-recording FIRMWARE_FOLDER PRESET_FOLDER RECORDING.mid`.
+The fixture must contain the six DT1 messages in the Roland D-20-Bulk track.
+The test fragments the direct messages, injects host echoes, runs both pacing
+settings and compares original firmware RQ1 replies with the complete writes.
+It simulates port delivery. Verify the installed AU separately in Logic with
+a dedicated IAC bus. Keep recordings and ROMs outside the source tree.
+
+## Startup defaults
+
+The shell test uses a temporary ROM settings directory. Its public checks cover
+the file size limit, truncation, digest and firmware rejection, confirmation
+guards, and preservation of a valid file after failed verification.
+Run the additional instrument tests with your own ROM folders.
+
+```sh
+./plugin/D20ShellTest --user-default "$FIRMWARE_DIRECTORY" "$PRESET_DIRECTORY"
+```
+
+This exercises standalone, AU and VST3 processor modes with a single isolated
+Defaults folder, including bank/number selection, gain, a firmware RQ1 reply,
+manual restore, launch preferences, DAW precedence and damaged-copy recovery.
+Set `D20_DEFAULT_SCREENSHOTS` to an empty private directory to render Config at
+75% through 250%. Screenshots can show local paths. Keep them outside Git.
+For live acceptance, reopen a saved Logic project after changing the default
+in standalone. Compare its saved patch with a freshly inserted AU.
+
+## Project regressions (0.1.57)
+
+Run `ctest -R '^project_regressions$' --output-on-failure` in a plug-in
+build directory. The test uses synthetic firmware, an isolated settings
+folder and generated memory patterns. It blocks startup after the default
+read, queues competing project restores, checks a duplicate's complete
+sound memory, and exercises writer contention and failed file replacement.
+It also checks cancellation and late Config callbacks, route changes with
+pending SysEx, and ordinary notes without a project-change notification.
+
+The owned-ROM `--user-default` test additionally checks notification
+coalescing, a panel edit with the editor closed, and retention of a mounted
+floppy when applying a default. Physical CoreMIDI and Logic mouse delivery
+remain separate acceptance checks.

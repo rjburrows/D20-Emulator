@@ -19,7 +19,7 @@ inline void juceSysexBoundaryTest() {
 
     // Exact limits through JUCE's generic byte concatenator; the constructor's
     // initial buffer request must not select an unbounded allocation anymore.
-    for(unsigned size:{3u,267u,4096u,4097u,8193u}) {
+    for(unsigned size:{3u,20u,256u,267u,4096u,4097u,8193u}) {
         Receiver receiver;juce::MidiDataConcatenator input(1<<24);auto bytes=frame(size);
         for(unsigned i=0;i<size;++i) {
             input.pushMidiData(bytes.data()+i,1,0.0,(juce::MidiInput*)nullptr,receiver);

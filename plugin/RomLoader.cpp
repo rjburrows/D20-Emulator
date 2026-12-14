@@ -109,6 +109,7 @@ void validateLocations(const SessionState& state){
         if(path->size()>4096||path->find('\0')!=std::string::npos||!juce::File::isAbsolutePath(juce::String::fromUTF8(path->c_str())))throw std::runtime_error("Invalid saved ROM location; choose both folders in Config");
 }
 }
+juce::File romLocationFile(){return locationFile();}
 SessionState loadRomLocations(){
     const auto file=locationFile();if(!file.exists())return {};
     if(!file.existsAsFile())throw std::runtime_error("Saved ROM configuration path is not a file; check "+file.getFullPathName().toStdString());

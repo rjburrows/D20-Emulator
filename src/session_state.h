@@ -18,7 +18,12 @@ struct FloppyState {
 struct SessionState {
     std::string firmwareFolder, presetFolder;
     std::shared_ptr<const BatteryRam> battery;
+    std::shared_ptr<const SoundEdits> edits;
     std::optional<FloppyState> floppy;
+    // Runtime only. Neither startup policy nor provenance travels with a project.
+    enum class Startup { initialized, user, invalid };
+    Startup startup=Startup::initialized;
+    bool manualDefault=false;
     std::string loadedFileName; // Runtime only. Never serialized in host state.
     std::int64_t savedAtMs = 0; // Wall-clock time of a serialized save, when available.
     unsigned masterVolume=1023; // Physical output pot, independent of firmware RAM.

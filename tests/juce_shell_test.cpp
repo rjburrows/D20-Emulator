@@ -1,4 +1,7 @@
+#include "uart_echo.h"
 #include "PluginProcessor.h"
+#include "PluginEditor.h"
+#include "DefaultWriter.h"
 #include "HostMidiBuffer.h"
 #include "RomLoader.h"
 #include "PendingRomLoads.h"
@@ -18,6 +21,18 @@
 #endif
 #include <iostream>
 #include <stdexcept>
+
+struct D20DialogTest {
+    static auto response(D20Editor& editor,d20::startup::Action action) {
+        return editor.defaultResponse(action,true);
+    }
+};
+struct D20MidiInputTest {
+    static void notify(D20Processor& p) { p.timerCallback(); }
+    static void select(D20Processor& p) { p.selectSysexSource("simulated IAC"); }
+    static juce::MidiInputCallback& receiver(D20Processor& p) { return p; }
+    static const d20::AudioBlock& block(const D20Processor& p) { return p.block; }
+};
 
 namespace {
 void check(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
@@ -47,6 +62,7 @@ juce::File copyCliFixture(const juce::File& folder, const char* name) {
 #include "sysex_processor_test.h"
 #include "keyboard_feedback_test.h"
 #include "sysex_input_processor_test.h"
+#include "au_sysex_test.h"
 #include "sysex_ports_test.h"
 #include "floppy_processor_test.h"
 #include "multi_instance_processor_test.h"
@@ -55,6 +71,8 @@ void display(const d20::HostSession::View& view, bool performance) {
           view.machine.lcd.row(1) == (performance ? "<Initial Patch> " : "I-A11:AcouPiano1"), "processor LCD mismatch");
 }
 #include "rom_locations_test.h"
+#include "user_default_test.h"
+#include "project_regressions.h"
 #include "tools_manager_test.h"
 #include "native_all_test.h"
 #include "off_restore_processor_test.h"
@@ -170,9 +188,14 @@ void stateCodec() {
     auto battery=std::make_shared<d20::BatteryRam>();
     for (size_t i = 0; i < battery->size(); ++i) (*battery)[i] = static_cast<d20::Byte>(i);
     original.battery=battery;
+    auto edits=std::make_shared<d20::SoundEdits>();
+    edits->bytes.front()=2;
+    edits->bytes.back()=31;
+    original.edits=edits;
     const auto encoded = d20::encodeState(original);
     const auto decoded = d20::decodeState(encoded.getData(), static_cast<int>(encoded.getSize()));
     check(decoded.firmwareFolder == original.firmwareFolder && decoded.presetFolder == original.presetFolder
+          && decoded.edits && decoded.edits->bytes==edits->bytes
           && decoded.battery && *decoded.battery == *original.battery && decoded.masterVolume==345
           && decoded.savedAtMs == original.savedAtMs, "state codec lost paths, RAM, or timestamp");
     const auto rejects = [](const juce::MemoryBlock& bytes) {
@@ -196,6 +219,13 @@ void stateCodec() {
     rejects(juce::MemoryBlock(encoded.getData(), encoded.getSize()/2));
     auto xml = juce::XmlDocument::parse(juce::String::fromUTF8(static_cast<const char*>(encoded.getData()), static_cast<int>(encoded.getSize())));
     const auto badXml = [&] { const auto text = xml->toString(); rejects({text.toRawUTF8(), text.getNumBytesAsUTF8()}); };
+    xml->setAttribute("soundEditsSHA256","bad");
+    badXml();
+    xml->removeAttribute("soundEditsSHA256");
+    xml->removeAttribute("soundEdits");
+    const auto legacyXml=xml->toString();
+    const auto legacyState=d20::decodeState(legacyXml.toRawUTF8(),int(legacyXml.getNumBytesAsUTF8()));
+    check(!legacyState.edits && legacyState.battery && *legacyState.battery==*battery,"legacy battery lost");
     const auto badEncoding=[](const d20::SessionState& state){
         try{(void)d20::encodeState(state);throw std::logic_error("invalid outgoing state accepted");}
         catch(const std::runtime_error&){}
@@ -621,6 +651,60 @@ void holdGestures() {
     click("panel.sequencer",cmd);
     check(holds==std::vector<int>{3,-3,3,-3,1,-1,3,-3,7,-7} && taps==5,
           "ROM Play did not release Enter");
+
+    auto* tempo = panel.findChildWithID("panel.tempo");
+    const juce::MouseEvent down(source, {20,10}, juce::ModifierKeys(cmd | juce::ModifierKeys::leftButtonModifier),
+                                1,0,0,0,0,tempo,tempo,now,{20,10},now,1,false);
+    panel.setVisible(true);
+    tempo->mouseDown(down);
+    panel.setVisible(false);
+    panel.setVisible(true);
+    tempo->mouseUp(down);
+    tempo->mouseDown(down);
+    tempo->setEnabled(false);
+    tempo->setEnabled(true);
+    tempo->mouseUp(down);
+    tempo->mouseDown(down);
+    click("panel.stop",0);
+    tempo->mouseUp(down);
+    check(taps == 6 && holds.size() == 10, "interrupted press fired a stale click");
+    click("panel.tempo",cmd);
+    panel.setVisible(false);
+    check(holds.size() == 12 && holds.back() == -3, "hidden panel retained a completed hold");
+}
+
+void suspendedEditorClicks() {
+    D20Processor processor;
+    auto firmware = std::make_shared<d20::Firmware>();
+    firmware->main[0x2080] = 0x27;
+    firmware->main[0x2081] = 0xfe;
+    firmware->sequencer[0] = 0x18;
+    firmware->sequencer[1] = 0xfe;
+    check(processor.session.submit(d20::HostSession::Action::Load, firmware), "panel load rejected");
+    done(processor, 1);
+    processor.prepareToPlay(48000, 256);
+    processor.suspendProcessing(true);
+    unsigned completed = 1;
+    for (int pass = 0; pass < 2; ++pass) {
+        std::unique_ptr<juce::AudioProcessorEditor> editor(processor.createEditor());
+        editor->setVisible(true);
+        auto* panel = editor->findChildWithID("frontPanel");
+        check(panel != nullptr, "missing hosted front panel");
+        auto* cap = panel->findChildWithID("panel.tempo");
+        check(cap && cap->isEnabled(), "suspended editor disabled its panel");
+        const auto now = juce::Time::getCurrentTime();
+        const juce::MouseEvent press(juce::Desktop::getInstance().getMainMouseSource(), {20,10},
+            juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::commandModifier),
+            1,0,0,0,0,cap,cap,now,{20,10},now,1,false);
+        cap->mouseDown(press);
+        cap->mouseUp(press);
+        done(processor, ++completed);
+        if (pass == 0) editor->setVisible(false);
+        editor.reset();
+        check(done(processor, ++completed).audioBlocks == 0, "suspended gesture required audio");
+    }
+    processor.suspendProcessing(false);
+    processor.releaseResources();
 }
 void versionFooter() {
     D20Processor processor;
@@ -773,6 +857,9 @@ void callback(D20Processor& processor) {
 }
 }
 #include "panel_perf_test.h"
+#if JUCE_MAC
+void checkHostedClick();
+#endif
 int main(int argc, char** argv) {
     try {
         juce::ScopedJuceInitialiser_GUI initialise;
@@ -783,6 +870,14 @@ int main(int argc, char** argv) {
         _putenv_s("D20_TEST_ROM_LOCATIONS",settingsFile.toRawUTF8());
 #else
         setenv("D20_TEST_ROM_LOCATIONS",settingsFile.toRawUTF8(),1);
+#endif
+#if JUCE_MAC
+        if (argc == 2 && std::string_view(argv[1]) == "--hosted-click") {
+            checkHostedClick();
+            holdGestures();
+            suspendedEditorClicks();
+            return 0;
+        }
 #endif
 #if JUCE_MAC
         if (juce::SystemStats::getEnvironmentVariable("D20_TEST_IDLE_BENCH", {}).isNotEmpty()) {
@@ -811,6 +906,21 @@ int main(int argc, char** argv) {
             return 0;
         }
 #endif
+        if (argc == 5 && std::string_view(argv[1]) == "--au-recording") {
+            recordedAuSysex(juce::File(argv[2]), juce::File(argv[3]), juce::File(argv[4]));
+            return 0;
+        }
+        if (argc==2 && std::string_view(argv[1])=="--project-regressions") {
+            defaultTests::regressions();
+            return 0;
+        }
+        defaultTests::storage();
+        if (argc==4 && std::string_view(argv[1])=="--user-default") {
+            defaultTests::native(juce::File(argv[2]),juce::File(argv[3]));
+            return 0;
+        }
+        auSysexIsolation();
+        if (argc == 2 && std::string_view(argv[1]) == "--au-sysex") return 0;
         rejectsRoms(); stateCodec();standaloneSaveTimestamp();boundedFiles();cliProcess();toolsManagerTest();toolsFailureCases();toolsExportCases();toolsWriteFailureCases();toolsUiSections();toolsActivityBounds();
         D20Processor first, second;
         check(first.getName() == "D-20 Emulator" && first.hasEditor(), "incorrect product identity/editor flag");

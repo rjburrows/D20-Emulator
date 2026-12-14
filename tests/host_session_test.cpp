@@ -1,3 +1,4 @@
+#include "uart_echo.h"
 #include "host_session.h"
 #include <algorithm>
 #include <chrono>
@@ -102,13 +103,7 @@ void directSysexPortSwitch() {
     auto images=std::make_shared<d20::Firmware>();
     images->main[0x2080]=0x27;
     images->main[0x2081]=0xfe;
-    // Echo the MIDI UART through the same handler used by original firmware.
-    const d20::Byte echo[]{
-        0xf3,0x3e,0x18,0xed,0x39,0x38,0x3e,0x88,0xed,0x39,0x3a,0x3e,0x40,0xed,0x39,0,
-        0xed,0x38,4,0xe6,0x80,0xca,16,0,0xed,0x38,8,0x4f,
-        0xed,0x38,4,0xe6,2,0xca,28,0,0x79,0xed,0x39,6,0xc3,16,0
-    };
-    std::copy(std::begin(echo),std::end(echo),images->sequencer.begin());
+    installUartEcho(*images);
     std::promise<void> started, release;
     auto entered=started.get_future();
     auto resume=release.get_future().share();

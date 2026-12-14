@@ -16,13 +16,13 @@ jobs:
         os: [macos-15, windows-2022]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
         with:
           repository: juce-framework/JUCE
           ref: 91ad83ae34a81e0833b1a2b0866f54846370ae53 # JUCE 8.0.15
           path: dependencies/JUCE
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - name: Configure macOS universal
@@ -51,7 +51,7 @@ jobs:
           Split-Path $innoCompiler | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Package installers and ZIPs
         run: cmake --build build/release --config Release --target d20_package --parallel 3
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: D20Emulator-${{ runner.os }}
           path: build/release/packages/*
@@ -63,7 +63,7 @@ jobs:
     needs: package
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           pattern: D20Emulator-*
           merge-multiple: true
@@ -98,7 +98,7 @@ jobs:
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
               summary.write('Download **D20Emulator-installers** below for both platforms.\n\n')
               summary.write('Includes macOS universal PKG, Windows x64 Setup.exe, manual ZIPs and verified SHA-256 checksums. No ROM images.\n')
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: D20Emulator-installers
           path: installers/*

@@ -142,6 +142,13 @@ stream through both the host and direct port. For Logic Pro, see **Logic Pro AU 
 through IAC** in `Source/docs/sysex-input.md` in the release documentation.
 That guide also covers safe pacing and input errors.
 
+## Personal startup sounds
+
+Choose **Config → Save Current State as Default** after preparing the sounds
+you want in new instances. Standalone resumes the last session unless you
+choose **On launch: Use startup default**. See the [startup guide](startup-defaults.md).
+Keep your private Defaults folder when updating the application.
+
 ## MIDI sustain
 
 Send MIDI CC64 on the same channel as the notes for the part. Values 64–127

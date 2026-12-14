@@ -14,7 +14,7 @@ open asynchronous editor-owned dialogs. All 39 physical caps and two sliders
 are connected; the keyboard now sends native local scanner events, while the
 bender remains decorative. Part activity overlays use firmware voice ownership. The worker executes from
 host sample timing, with bounded idle advancement after panel/SysEx activity.
-Host state includes retained battery RAM, master volume and a private floppy
+Host state includes retained battery RAM, temporary melodic sounds, master volume and a private floppy
 snapshot. Current contracts and limits are in [Machine API](machine-api.md),
 [state persistence](session-persistence.md) and [the validation audit](validation-audit.md).
 Ordered incoming SysEx and restored Reverb OFF audio corrections are described
@@ -158,3 +158,5 @@ verification do not establish host scan/validation success.
 The 0.1.2 editor uses a complete schematic front-panel view. Only wired
 Multi/Perf is active; other physical buttons/knobs/keys remain disabled. ROM
 and reset utilities remain outside that view. See [front-panel preview](front-panel-preview.md).
+
+For macOS editor attachment and suspended processing, see [hosted mouse tests](hosted-mouse.md).

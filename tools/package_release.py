@@ -19,7 +19,7 @@ REPO = Path(__file__).resolve().parents[1]
 PRODUCT = "D-20 Emulator"
 FORBIDDEN = {".bin", ".rom", ".syx", ".mid", ".midi", ".img", ".ima", ".hfe",
              ".scp", ".dsk", ".111", ".222", ".333", ".444", ".logicx",
-             ".zip", ".7z", ".tar", ".gz", ".d20session"}
+             ".zip", ".7z", ".tar", ".gz", ".d20session", ".defaultstate"}
 
 
 def run(*args, **kwargs):
@@ -45,7 +45,7 @@ def check_file(path, relative, rom_hashes):
     parts = [p.lower() for p in Path(relative).parts]
     if (path.suffix.lower() in FORBIDDEN or any(p in {".git", "roms", "media", "local"} for p in parts)
             or path.name.lower().startswith("r151")
-            or path.name.lower() in {"rom-locations.xml", "fluxengine-cli.txt", ".ds_store"}):
+            or path.name.lower() in {"rom-locations.xml", "fluxengine-cli.txt", "start-with-default", ".writer.lock", ".ds_store"}):
         raise ValueError(f"ROM, user data or archive is forbidden: {relative}")
     sha = digest(path)
     if sha in rom_hashes:

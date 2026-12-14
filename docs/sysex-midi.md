@@ -18,6 +18,8 @@ selector, and optionally a source in **SysEx MIDI In**. None disables the
 corresponding direct route. These selectors carry SysEx only; ordinary notes
 continue through the host MIDI input. Device choices last for the processor
 instance, including editor reopening, and are not restored from project state.
+In the AU, a selected input takes exclusive priority over host SysEx.
+Select **None** to restore host SysEx. See [Logic Pro IAC routing](sysex-input.md#logic-pro-au-playback-through-iac).
 Reopen the editor to refresh the device list after connecting hardware.
 
 **Host MIDI:** complete SysEx arrives through the ordinary plug-in MIDI input
@@ -72,8 +74,8 @@ SysEx All is not a disk SONG file and does not preserve the eight melodic
 sequencer tracks. Rhythm data can be transferred. Native floppy Save/Load and project-embedded
 floppy snapshots are now implemented; direct serialization of volatile C-board
 Song state remains outside the power-cycle restore contract. See
-[session persistence](session-persistence.md). Loaded sound battery RAM is included
-in the existing project-state snapshot. Capture files and port selections are not.
+[session persistence](session-persistence.md). Project recall includes written sounds and
+the temporary timbres and tones for parts 1–8. Capture files and port selections are not.
 
 The original bulk-load UI protects its workflow with the Write confirmation.
 A separate dynamic test shows direct DT1 writes to stored tones are accepted

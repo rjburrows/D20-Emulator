@@ -2,7 +2,7 @@
 
 ![D-20 Emulator standalone app with the front panel, LCD and keyboard visible](docs/images/d20-standalone.png)
 
-An independent, firmware-driven Roland D-20 emulator. **Version 0.1.56 is an
+An independent, firmware-driven Roland D-20 emulator. **Version 0.1.57 is an
 experimental test build**, with Standalone and VST3 builds for macOS/Windows and
 an AU build for macOS. The original firmware drives the panel, sound selection,
 MIDI handling and sequencer. The adapter connects it to LA synthesis, optional
@@ -60,6 +60,14 @@ Select the latest successful run, scroll to **Artifacts**, and download
 **D20Emulator-installers**. Extract the archive to find the universal macOS
 `.pkg` and Windows x64 `Setup.exe`. GitHub keeps the combined download for 14 days.
 
+## Logic Pro and SysEx
+
+For recorded dumps, route an External MIDI track to a dedicated IAC bus and
+select that bus in the AU under **SysEx → SysEx MIDI In**. The AU ignores
+host SysEx while a direct input is selected. Choose **None** for host SysEx.
+Notes and controllers still play through the instrument track.
+[Logic Pro setup](docs/sysex-input.md#logic-pro-au-playback-through-iac)
+
 ## First sound
 
 Use the installer or manual ZIP for your OS and CPU. Install the standalone
@@ -67,6 +75,12 @@ application, or AU/VST3 in a compatible host; Logic Pro uses AU. Close hosts
 before updating. Open Config, select the firmware and preset/reverb folders,
 then select an audio output and MIDI input in the standalone audio settings.
 The on-screen keyboard can also play the instrument.
+
+To start new AU and VST3 instances with your own sounds, load your bank,
+select a patch and choose **Config → Save Current State as Default**.
+Standalone normally resumes its previous session. Select **On launch: Use
+startup default** to use the same starting bank. Existing projects keep
+their saved sounds. See the [startup guide](docs/startup-defaults.md).
 
 The end-user installation needs no Python, JUCE SDK or developer tools. Some
 floppy-image operations additionally need a separately installed [FluxEngine](https://github.com/davidgiven/fluxengine) CLI.
@@ -81,8 +95,9 @@ Current development packages are not publicly signed/notarized. See
   runs at 32 kHz; host output is resampled to the selected audio rate.
 - Host MIDI, selectable direct SysEx ports, bounded ordered SysEx reception,
   optional DT1 pacing, capture/import and diagnosed input faults.
-- Retained sound memory and ROM references in DAW state, plus a private floppy
-  snapshot. Warm boot retains sound memory; cold boot clears it.
+- [DAW project recall](docs/session-persistence.md) includes written sounds,
+  temporary timbres and tones for all eight melodic parts, ROM references
+  and a private floppy snapshot. Warm reset retains battery RAM only.
 - Virtual floppy management, original sequencer/rhythm operations, native-file
   inspection, Song/pattern MIDI export and experimental D-110 sound export.
 
