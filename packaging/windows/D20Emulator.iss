@@ -8,6 +8,8 @@
 #endif
 
 [Setup]
+SetupIconFile={#AppIcon}
+UninstallDisplayIcon={uninstallexe}
 AppId={{33B4413A-A090-495D-B6F5-D204E6F6CB22}
 AppName=D-20 Emulator
 AppPublisher=MIDI Vintage

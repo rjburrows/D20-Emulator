@@ -130,3 +130,8 @@ if(D20_BUILD_PLUGIN)
     add_subdirectory(plugin)
     include(cmake/ReleasePackaging.cmake)
 endif()
+
+if(BUILD_TESTING)
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_test(NAME standalone_icon_configuration COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/dock_icon_test.py")
+endif()

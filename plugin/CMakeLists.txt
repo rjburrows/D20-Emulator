@@ -10,6 +10,7 @@ if(APPLE)
     list(APPEND D20_FORMATS AU)
 endif()
 juce_add_plugin(D20Emulator
+    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/AppIcon.png"
     COMPANY_NAME "MIDI Vintage"
     # Preserve the existing AU/VST3 identity for saved host sessions.
     BUNDLE_ID "org.rolandmidi.d20emulator"
@@ -23,6 +24,11 @@ juce_add_plugin(D20Emulator
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
     COPY_PLUGIN_AFTER_BUILD FALSE
     FORMATS ${D20_FORMATS})
+if(APPLE)
+    # Only the app owns its Dock tile. Never set a DAW's application icon.
+    target_sources(D20Emulator_Standalone PRIVATE DockIcon.mm)
+    set_source_files_properties(DockIcon.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+endif()
 target_sources(D20Emulator PRIVATE PluginProcessor.cpp PluginEditor.cpp FrontPanel.cpp UserDefault.cpp RomLoader.cpp StateCodec.cpp FloppyManager.cpp ToolsManager.cpp)
 target_compile_definitions(D20Emulator PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
 target_link_libraries(D20Emulator PRIVATE d20_machine d20_renderer d20_tools juce::juce_audio_utils juce::juce_cryptography

@@ -180,3 +180,7 @@ Project code is licensed under [AGPL-3.0](LICENSE). Imported CPU, renderer and
 Tools code retain their own notices; see [upstream sources and licenses](docs/upstream.md).
 The required JUCE source is obtained separately for building. ROMs, device
 firmware and user media are not covered by the project's source license.
+
+### Standalone application icon
+
+The standalone app uses its model-specific front-panel icon in Finder and the macOS Dock, including when minimized. Dock display was verified manually on macOS.
