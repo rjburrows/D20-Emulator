@@ -24,9 +24,9 @@ The original firmware frees its own slots. Muted/cancelled/expired contexts
 also complete; pending allocation cannot prematurely report completion.
 
 The host interleaves CPU execution and rendering in at most 1 ms intervals so
-natural feedback arrives before a later allocation pass. Rendered fragments
-are coalesced into 256-frame output packets to keep the queue bounded even
-at 8 kHz with an 8,192-frame host block. Stream/reset clearing retains or
+natural feedback arrives before a later allocation pass. The worker writes up to 256 stereo frames at a time
+to a preallocated 32,768-frame FIFO. Short callbacks use only the frames
+they produce. Stream and generation changes mark new runs in the FIFO. Stream/reset clearing retains or
 discards feedback according to whether the same Machine still owns the voices.
 
 ### Mergatroid measurements

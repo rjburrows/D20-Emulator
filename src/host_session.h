@@ -1,4 +1,5 @@
 #pragma once
+#include "rendered_fifo.h"
 #include "session_state.h"
 #include "audio_transport.h"
 #include "worker_wake.h"
@@ -29,7 +30,7 @@ public:
         MachineSnapshot machine;
         std::string status = "Select firmware and preset ROM folders";
         SoundRenderer::VoiceDiagnostics voices;
-        std::string floppyMessage,romLoadError,romDefaultsMessage;
+        std::string floppyError, lastAudioError, floppyMessage,romLoadError,romDefaultsMessage;
         bool romLoading=false, restoringState=false, physicalFloppyWrite=false;
         // A value of zero means a previous state exists without a save timestamp.
         std::optional<std::int64_t> previousStateTime;
@@ -101,7 +102,18 @@ public:
                    std::uint64_t generation,std::uint64_t stream,unsigned latency) noexcept;
 private:
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
-    struct Command { Action action; std::shared_ptr<const Firmware> firmware; std::shared_ptr<const SessionState> saved; unsigned first=0,second=0; std::shared_ptr<const std::vector<Byte>> midi; std::uint64_t romEpoch=0; std::shared_ptr<std::promise<std::shared_ptr<const ToolsMemory>>> snapshot; std::optional<PanelBinding> panelRelease; std::optional<FloppyState> expectedFloppy; std::shared_ptr<std::promise<std::string>> floppyCompletion; };
+    struct Command {
+        Action action;
+        std::shared_ptr<const Firmware> firmware;
+        std::shared_ptr<const SessionState> saved;
+        unsigned first=0, second=0;
+        std::shared_ptr<const std::vector<Byte>> midi;
+        std::uint64_t romEpoch=0;
+        std::shared_ptr<std::promise<std::shared_ptr<const ToolsMemory>>> snapshot;
+        std::optional<PanelBinding> panelRelease;
+        std::optional<FloppyState> expectedFloppy;
+        std::shared_ptr<std::promise<std::string>> floppyCompletion;
+    };
     bool input(Action,unsigned,unsigned,const PanelBinding* release=nullptr, std::future<std::string>* completion=nullptr);
     void work();
     // Returns true when a transactional relink has already booted the new machine.
@@ -140,14 +152,15 @@ private:
     std::atomic<std::uint64_t> soundChanges{0};
     std::atomic<unsigned> inputRoute{0};
     SysexInput sysexInput; // Selected-port FIFO; protected by mutex.
-    bool sysexWake=false,sysexResetPending=false,sysexFileInFlight=false;
-    std::unique_ptr<SpscRing<RenderedAudio,129>> outputQueue=std::make_unique<SpscRing<RenderedAudio,129>>();
-    RenderedAudio reading{}; // exclusively owned by the audio consumer
-    bool readingValid = false;
+    std::atomic<bool> sysexWake{false};
+    bool sysexResetPending=false,sysexFileInFlight=false;
+    std::unique_ptr<RenderedFifo> outputQueue = std::make_unique<RenderedFifo>();
     std::uint64_t readingGeneration = 0, readingStream = 0, readingOrigin = 0;
     std::atomic<std::uint64_t> missingFrames{0};
     std::uint64_t processedTicket = 0; // Protected by mutex.
-    std::atomic<bool> transportFault{false};
+    enum class TransportFault : unsigned { None, InvalidBlock, InputFull, OutputFull, Worker };
+    static_assert(std::atomic<TransportFault>::is_always_lock_free);
+    std::atomic<TransportFault> transportFault{TransportFault::None};
     bool streamRunning=false; // Guarded by mutex.
     std::atomic<std::uint64_t> generation{0}, stream{0}, droppedAudio{0};
     std::thread worker;

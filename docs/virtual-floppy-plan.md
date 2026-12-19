@@ -108,6 +108,12 @@ plug-in. Closing cancels physical reads and gives an active write two seconds
 to finish. An interrupted write or verification leaves the disk unverified
 and keeps the recovery image.
 
+The Floppy page reports a timeout if the firmware has not confirmed completion
+within 90 seconds of emulated time. The emulator does not submit that incomplete
+operation to the drive. If a completed write cannot enter the queue, use
+**Save Recovery Image…** before closing. For a failed virtual image save, use
+**Save Floppy As…**. The front panel continues to show which disk is inserted.
+
 On normal shutdown, the worker finishes queued virtual-image writes. It
 preserves an unstarted physical write or unsaved physical recovery image as
 a uniquely named file in the `Floppy Recovery` folder beside the FluxEngine

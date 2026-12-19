@@ -285,6 +285,13 @@ void boundedFiles() {
     d20::FloppyState media;media.path=file.getFullPathName().toStdString();
     try{floppies.persist(media);throw std::logic_error("stopped external save silently accepted");}
     catch(const std::runtime_error& error){check(std::string(error.what()).find("snapshot retained")!=std::string::npos,"rejected save hid recovery information");}
+    media.image = std::make_shared<const std::vector<d20::Byte>>(d20::FloppyController::imageSize, 42);
+    media.link = std::make_shared<d20::FloppyLink>();
+    media.link->physicalDrive = 0;
+    floppies.persist(media);
+    const auto failed = floppies.view();
+    check(failed.recoveryPending && failed.saveError.contains("Save Recovery Image"),
+          "failed physical submission lost the recovery option");
     std::cout<<"PASS: bounded reads accept exact limits and reject excess/missing input.\n";
 }
 void cliProcess() {

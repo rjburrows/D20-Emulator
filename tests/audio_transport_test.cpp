@@ -4,8 +4,92 @@
 #include <algorithm>
 #include <thread>
 #include <stdexcept>
+#include "rendered_fifo.h"
+#include "physical_write.h"
+#include <memory>
+
 void check(bool ok, const char* m) { if (!ok) throw std::runtime_error(m); }
+
+void variableBlocks() {
+    auto fifo = std::make_unique<d20::RenderedFifo>();
+    d20::RenderedAudio packet;
+    packet.generation = 1;
+    packet.stream = 1;
+    unsigned depth = 0;
+    constexpr auto latency = d20::audioPipelineLatency(48000,8192,false);
+    unsigned pos = 0;
+    for (unsigned block=0; block<4500; ++block) {
+        const unsigned n = block%3 == 0 ? 16 : block%3 == 1 ? 32 : 63;
+        packet.frames = n;
+        packet.sampleStart = pos;
+        for (unsigned i=0; i<n; ++i) {
+            packet.stereo[2*i] = float(pos+i+1);
+            packet.stereo[2*i+1] = -float(pos+i+1);
+        }
+        check(fifo->push(packet,&depth), "short callbacks exhausted output FIFO");
+        float left[64]{}, right[64]{};
+        fifo->read(left,right,n,pos,1,1,latency);
+        for (unsigned i=0; i<n; ++i) {
+            const float expected = pos+i < latency ? 0 : float(pos+i-latency+1);
+            check(left[i]==expected && right[i]==-expected, "FIFO timing/wrap");
+        }
+        pos += n;
+    }
+    packet.generation = 3;
+    packet.stream = 2;
+    packet.sampleStart = 0;
+    packet.frames = 1;
+    packet.stereo[0] = 42;
+    check(fifo->push(packet,&depth), "stream change rejected");
+    float left{}, right{};
+    check(fifo->read(&left,&right,1,0,3,2,0)==1 && left==42, "stale stream escaped");
+}
+
+// Exercise simultaneous wraparound and publication of discontinuity markers.
+// The consumer retries empty reads at the same timestamp, as an offline host can.
+void concurrentAudio() {
+    auto fifo = std::make_unique<d20::RenderedFifo>();
+    constexpr unsigned blocks = 12000;
+    std::thread producer([&] {
+        d20::RenderedAudio packet;
+        packet.generation = 1;
+        packet.frames = 31;
+        unsigned depth = 0;
+        for (unsigned i=0; i<blocks; ++i) {
+            packet.sampleStart = 32*i; // one silent frame between runs
+            std::fill_n(packet.stereo.begin(), 62, float(i+1));
+            while (!fifo->push(packet,&depth)) std::this_thread::yield();
+        }
+    });
+    for (unsigned i=0; i<blocks; ++i) {
+        float l[32]{}, r[32]{};
+        while (!fifo->read(l,r,32,i*32,1,0,0)) std::this_thread::yield();
+        check(l[0]==float(i+1) && r[30]==l[0] && l[31]==0 && r[31]==0,
+              "concurrent FIFO lost stream boundary or gap");
+    }
+    producer.join();
+}
+
+void physicalWriteDeadline() {
+    d20::PhysicalWrite write;
+    write.confirm("Disk Load  Sure?",1);
+    check(!write.pending(),"load armed a physical write");
+    for (auto page : {"Disk Save  Sure?", "DiskDelete Sure?", "DiskFormat Sure?"}) {
+        write.confirm(page,1);
+        check(!write.completed("Busy",2) && write.completed("Complete",3),"completion gate");
+        check(!write.completed("Complete",1+write.timeout),"late completion accepted");
+        const auto* reason = write.failure("Busy",1+write.timeout);
+        check(reason && std::string_view(reason).find("timed out")!=std::string_view::npos
+              && !write.pending(), "timeout was silent");
+    }
+    write.confirm("Disk Save  Sure?",1);
+    check(write.failure("Disk Protect",2) && !write.completed("Complete",3), "protected write committed");
+}
+
 int main() {
+    variableBlocks();
+    concurrentAudio();
+    physicalWriteDeadline();
     for (const unsigned rate : {8000u, 44100u, 48000u, 88200u, 96000u, 192000u, 384000u}) {
         d20::SampleClock whole, chunks; whole.reset(rate); chunks.reset(rate);
         const auto total = rate*61u;

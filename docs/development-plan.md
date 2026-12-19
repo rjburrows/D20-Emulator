@@ -1,6 +1,6 @@
 # Development plan
 
-**Current build: 0.1.57, experimental preview.** This document retains chronological checkpoints;
+**Current build: 0.1.58, experimental preview.** This document retains chronological checkpoints;
 older “pending” statements apply to their named versions. Current contracts,
 review findings and memory/function cross-references are in
 [the validation audit](validation-audit.md). AU on macOS is also a release target.
@@ -1793,3 +1793,13 @@ setup, status messages and recovery. See the
 - Public tests exercise competing default writers, project recall, delayed
   MIDI and editor lifecycle without private files. Packaging excludes user
   defaults and uses updated GitHub Actions for the Node 24 transition.
+
+
+## Audio buffering and recovery (0.1.58)
+
+- The stereo output queue now counts frames so short, variable DAW blocks can use its full capacity.
+- Temporary sound changes use revision tracking. Idle SysEx processing and hidden editor updates do less work.
+- Config diagnostics identify MIDI rejection reasons and the last audio fault. The Floppy page reports save errors and physical write timeouts.
+- Windows Installed Apps now shows the same publisher as the U-110 and U-220 emulators.
+- Regression coverage includes short callbacks, concurrent buffer wraparound, state recall, Tools tempo and floppy recovery.
+- [Public preview downloads](https://github.com/rjburrows/D20-Emulator/releases/tag/v0.1.58) include installers, manual ZIPs and checksums.

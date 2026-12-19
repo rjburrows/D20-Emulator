@@ -21,6 +21,12 @@ class PackagingTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
 
+    def test_windows_installer_metadata(self):
+        script = Path(__file__).resolve().parents[1] / "packaging/windows/D20Emulator.iss"
+        lines = script.read_text(encoding="utf-8").splitlines()
+        self.assertIn("AppPublisher=MIDI Vintage", lines)
+        self.assertIn("AppVersion={#ReleaseVersion}", lines)
+
     def test_rejects_data_and_extensionless_rom_hash(self):
         for name in ("ROM.BIN", "song.mid", "backup.333", "patch.syx", "r15179879.ic33",
                      "rom-locations.xml", "personal.defaultstate", "start-with-default", ".writer.lock", "other.zip", "media/data.txt"):

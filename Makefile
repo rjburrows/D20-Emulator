@@ -124,7 +124,7 @@ host-test: build/audio-transport-test build/host-session-test
 host-probe: $(PROBE) build/host-session-rom-test
 	$(PYTHON) -m tools.probe --firmware-dir "$(FIRMWARE_DIR)" --wave-dir "$(WAVE_DIR)" --runner $(PROBE) --machine-runner build/host-session-rom-test
 
-build/audio-transport-test: tests/audio_transport_test.cpp src/sample_clock.h src/audio_transport.h
+build/audio-transport-test: tests/audio_transport_test.cpp src/sample_clock.h src/audio_transport.h src/rendered_fifo.h src/physical_write.h src/midi_limits.h
 	mkdir -p build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++17 -pthread -Isrc $< $(LDFLAGS) -o $@
 

@@ -39,6 +39,10 @@ public:
     d20::HostSession session;
     std::shared_ptr<FloppyManager> floppies;
     std::shared_ptr<ToolsManager> tools;
+    struct MidiRejections {
+        std::atomic<std::uint64_t> invalid{0}, capacity{0}, unavailable{0}, output{0}, direct{0};
+    };
+    const MidiRejections& midiRejections() const noexcept { return rejectionCounts; }
     std::uint64_t rejectedMidiCount() const noexcept { return rejectedMidi.load(std::memory_order_relaxed); }
     unsigned pipelineLatencySamples() const noexcept { return outputLatency.load(std::memory_order_relaxed); }
     unsigned editorZoom = 100; // Message-thread UI only; host DPI scaling stays independent.
@@ -67,6 +71,7 @@ private:
     std::unique_ptr<juce::MidiInput> sysexInput;
     d20::SampleClock sampleClock;
     std::uint64_t streamId = 0;
+    MidiRejections rejectionCounts;
     std::atomic<std::uint64_t> rejectedMidi{0};
     bool standaloneStartup = true; // Standalone state and editor creation use the message thread.
     bool prepared = false;

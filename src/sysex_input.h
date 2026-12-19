@@ -12,6 +12,7 @@ namespace d20 {
 // continuation of a damaged dump. Counts describe UART delivery, not acceptance.
 class SysexInput {
 public:
+    static constexpr unsigned safeGapTicks = 1'440'000; // 120 ms at 12 MHz
     using Bytes=std::vector<std::uint8_t>;
     static constexpr unsigned maxFrame=maxMidiMessageBytes,maxBytes=maxSysexFileBytes,maxFrames=4096;
     struct View {
@@ -50,7 +51,7 @@ public:
     const Bytes* front()const{return state.stopped||frames.empty()?nullptr:&frames.front();}
     void sent(){if(isDt1(frames.front()))--queuedDt1;state.queuedBytes-=unsigned(frames.front().size());frames.pop_front();state.queuedFrames=unsigned(frames.size());++state.sent;state.inFlight=true;}
     unsigned gapTicks(const Bytes& bytes)const{
-        return state.safePacing&&isDt1(bytes)?1'440'000:0;
+        return state.safePacing&&isDt1(bytes)?safeGapTicks:0;
     }
     void setSafePacing(bool enabled){state.safePacing=enabled;}
     void complete(){state.inFlight=false;}

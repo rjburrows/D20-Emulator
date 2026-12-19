@@ -50,12 +50,14 @@ approximation, not a cycle-accurate LA32 ramp/envelope completion model.
 Input and timestamped stereo output use bounded SPSC queues. Firmware and
 DSP run on the worker; the real-time callback does not take a mutex, read
 files, allocate a renderer, or wait. Missing/late samples are silent and
-underrun frames are counted. Input/output failure mutes the stream; a warm
-boot resumes it. Packets carry generation and stream IDs so old audio
-cannot enter a replacement/restored stream.
+underrun frames are counted. Queue saturation triggers automatic transport
+recovery while retaining sound RAM. A 32,768-frame stereo buffer tracks
+generation and stream IDs at timeline boundaries so old audio cannot enter
+a replacement or restored stream.
 
-The host is told a fixed latency of max(2048, 2 × prepared maximum block)
-samples. Supported preview formats are integral 8–192 kHz and up to 8192
+On macOS the host is told a fixed latency of max(2048, 2 × prepared maximum block)
+samples. On Windows the latency is the larger of 10 ms and 1.5 × the
+prepared maximum block, rounded up to whole samples. Supported preview formats are integral 8–192 kHz and up to 8192
 frames per block. Explicit offline mode waits for a worker completion ticket;
 real-time mode never waits. Stream changes clear renderer voices/resampler
 history and send All Notes Off through the original firmware. The plugin

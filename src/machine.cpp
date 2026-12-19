@@ -95,6 +95,16 @@ void Machine::ejectFloppy(){state->sequencer.floppy.eject();}
 bool Machine::floppyDirty()const{return state->sequencer.floppy.dirty;}
 void Machine::clearFloppyDirty(){state->sequencer.floppy.dirty=false;}
 const std::vector<Byte>& Machine::floppyBytes()const{return state->sequencer.floppy.bytes();}
+// Control decisions and firmware error detection must stay current even
+// between full display snapshots.
+void Machine::updateActivity(MachineSnapshot& out) const {
+    out.ticks = state->ticks();
+    out.lcd = state->sequencer.lcd;
+    out.panelLeds = state->sequencer.leds.rows;
+    out.midiRxOverruns = state->sequencer.midiRxOverruns;
+    out.floppyBusy = state->sequencer.floppy.busy();
+    out.fault = fault;
+}
 MachineSnapshot Machine::snapshot() const {
     return {state->ticks(), state->main.pc, state->sequencer.cpu.PC,
             state->main.instructions, state->sequencer.instructions,
@@ -112,26 +122,28 @@ void Machine::setReverbHandler(std::function<void(const ReverbEvent&)> handler) 
 void Machine::setReserveHandler(std::function<void(const ReserveEvent&)> handler) {state->reserves.handler=std::move(handler);}
 void Machine::setMasterTuneHandler(std::function<void(const MasterTuneEvent&)> handler) { state->masterTune.handler=std::move(handler); }
 std::uint64_t Machine::batteryRevision() const noexcept { return state->main.batteryRevision; }
+std::uint64_t Machine::soundRevision() const noexcept { return state->main.soundRevision; }
 SoundEdits Machine::soundEdits() const {
     SoundEdits result;
     const auto& ram=state->main.fixedRam;
     auto out=result.bytes.begin();
     for(unsigned part=0; part<SoundEdits::parts; ++part)
-        out=std::copy_n(ram.begin()+part*16,SoundEdits::timbreSize,out);
-    std::copy_n(ram.begin()+0x1e4,SoundEdits::parts*SoundEdits::toneSize,out);
+        out=std::copy_n(ram.begin()+part*SoundEdits::stride,SoundEdits::timbreSize,out);
+    std::copy_n(ram.begin()+SoundEdits::toneOffset,SoundEdits::parts*SoundEdits::toneSize,out);
     return result;
 }
 
 // Project recall only, after firmware boot and before the first audio block.
 void Machine::restoreSoundEdits(const SoundEdits& edits) {
     auto& ram=state->main.fixedRam;
+    ++state->main.soundRevision;
     auto in=edits.bytes.begin();
     for(unsigned part=0; part<SoundEdits::parts; ++part) {
-        std::copy_n(in,SoundEdits::timbreSize,ram.begin()+part*16);
+        std::copy_n(in,SoundEdits::timbreSize,ram.begin()+part*SoundEdits::stride);
         in+=SoundEdits::timbreSize;
-        state->parts.observe(0xc002+part*16,state->mainTime,ram);
+        state->parts.observe(0xc002+part*SoundEdits::stride,state->mainTime,ram);
     }
-    std::copy(in,edits.bytes.end(),ram.begin()+0x1e4);
+    std::copy(in,edits.bytes.end(),ram.begin()+SoundEdits::toneOffset);
 }
 
 BatteryRam Machine::batteryRam() const { return state->main.batteryRam; }

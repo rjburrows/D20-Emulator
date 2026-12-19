@@ -120,11 +120,7 @@ inline void toolsLiveRomTest(const std::shared_ptr<const d20::Firmware>& images)
         auto* ui=dynamic_cast<ToolsOverlay*>(editor->findChildWithID("tools.dialog"));
         check(ui&&!ui->isVisible(),"Tools overlay started open");
         ui->show(1);
-        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(1);
-        while(ui->currentTempo.getText()!="D-20 tempo: 250 BPM"&&std::chrono::steady_clock::now()<deadline) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(20));
-            juce::Timer::callPendingTimersSynchronously();
-        }
+        // Opening Tools must populate the label without relying on a hidden editor timer.
         check(ui->currentTempo.getText()=="D-20 tempo: 250 BPM","opening Tools did not show live system tempo");
         ui->close();
     }

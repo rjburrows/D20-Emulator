@@ -75,7 +75,10 @@ void D20Processor::resetIncomingSysex(){
 void D20Processor::handleSysexInputError(juce::MidiInput*,const juce::String& reason){session.sysexAssemblyError(reason.toStdString());}
 void D20Processor::handleIncomingMidiMessage(juce::MidiInput*,const juce::MidiMessage& message){
     if(!message.isSysEx())return;
-    if(!session.receiveSysex(message.getRawData(),unsigned(message.getRawDataSize())))rejectedMidi.fetch_add(1,std::memory_order_relaxed);
+    if (!session.receiveSysex(message.getRawData(), unsigned(message.getRawDataSize()))) {
+        rejectionCounts.direct.fetch_add(1, std::memory_order_relaxed);
+        rejectedMidi.fetch_add(1, std::memory_order_relaxed);
+    }
 }
 void D20Processor::handlePartialSysexMessage(juce::MidiInput*,const juce::uint8*,int size,double){if(size>0)session.partialSysex(unsigned(size));}
 bool D20Processor::isBusesLayoutSupported(const BusesLayout& layout) const {
@@ -126,7 +129,7 @@ void D20Processor::timerCallback() {
 }
 
 unsigned D20Processor::collectMidi(const juce::MidiBuffer& midi, int samples) {
-    unsigned rejected=0;
+    unsigned invalid = 0, capacity = 0;
     block.sysexRoute = session.sysexRoute();
     const bool directOnly = d20::HostSession::directOnly(block.sysexRoute);
     for (const auto metadata : midi) {
@@ -136,9 +139,15 @@ unsigned D20Processor::collectMidi(const juce::MidiBuffer& midi, int samples) {
         if (directOnly && size > 0 && (metadata.data[0] == 0xf0 || metadata.data[0] == 0xf7))
             continue;
         if (block.count == block.events.size()
-            || (size > 3 && block.byteCount + unsigned(size) > block.bytes.size())
-            || !d20::validHostMidi(metadata.data, size)
-            || metadata.samplePosition < 0 || metadata.samplePosition >= samples) { ++rejected; continue; }
+            || (size > 3 && block.byteCount + unsigned(size) > block.bytes.size())) {
+            ++capacity;
+            continue;
+        }
+        if (!d20::validHostMidi(metadata.data, size)
+            || metadata.samplePosition < 0 || metadata.samplePosition >= samples) {
+            ++invalid;
+            continue;
+        }
         incomingNotes.observe(metadata.data, size);
         auto& event = block.events[block.count++];
         event.tick = sampleClock.at(static_cast<std::uint32_t>(metadata.samplePosition));
@@ -151,18 +160,21 @@ unsigned D20Processor::collectMidi(const juce::MidiBuffer& midi, int samples) {
             std::copy_n(metadata.data, size, event.data.begin());
         }
     }
-    return rejected;
+    if (invalid) rejectionCounts.invalid.fetch_add(invalid, std::memory_order_relaxed);
+    if (capacity) rejectionCounts.capacity.fetch_add(capacity, std::memory_order_relaxed);
+    return invalid + capacity;
 }
 
 void D20Processor::submitBlock(unsigned rejected) {
-    if (block.generation & 1) {
-        const bool accepted=session.enqueueAudio(block);
-        // Waiting is permitted only for the host's explicit offline mode.
-        if(accepted && !block.realtime && !session.awaitOfflineAudio(block.ticket,block.generation))
-            session.reportError("Offline render stopped before audio was ready");
+    const bool accepted = (block.generation & 1) && session.enqueueAudio(block);
+    if (!accepted && block.count) {
+        rejectionCounts.unavailable.fetch_add(block.count, std::memory_order_relaxed);
+        rejected += block.count;
     }
-    else rejected+=block.count;
-    if(rejected) rejectedMidi.fetch_add(rejected,std::memory_order_relaxed);
+    // Waiting is permitted only for the host's explicit offline mode.
+    if (accepted && !block.realtime && !session.awaitOfflineAudio(block.ticket, block.generation))
+        session.reportError("Offline render stopped before audio was ready");
+    if (rejected) rejectedMidi.fetch_add(rejected, std::memory_order_relaxed);
 }
 
 void D20Processor::deliverMidi(juce::MidiBuffer& midi, unsigned samples) {
@@ -178,7 +190,10 @@ void D20Processor::deliverMidi(juce::MidiBuffer& midi, unsigned samples) {
             if (!output.append(message.data.data(),message.size,offset)) ++rejectedOutput;
         } while (session.readMidi(message,block.generation,streamId,outputSample+samples,latency,byteBudget));
     }
-    if (rejectedOutput) rejectedMidi.fetch_add(rejectedOutput,std::memory_order_relaxed);
+    if (rejectedOutput) {
+        rejectionCounts.output.fetch_add(rejectedOutput, std::memory_order_relaxed);
+        rejectedMidi.fetch_add(rejectedOutput, std::memory_order_relaxed);
+    }
 }
 
 void D20Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi) {

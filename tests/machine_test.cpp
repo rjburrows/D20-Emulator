@@ -30,6 +30,16 @@ int main() {
           "chunk boundaries changed scheduler result");
     check(isolated.snapshot().ticks == 0 && isolated.snapshot().mainInstructions == 0,
           "instances share mutable execution state");
+    d20::SoundEdits edits;
+    edits.bytes.fill(43);
+    const auto revision = isolated.soundRevision();
+    isolated.restoreSoundEdits(edits);
+    check(isolated.soundRevision()!=revision && isolated.soundEdits().bytes==edits.bytes,
+          "project restore did not invalidate sound revision");
+    const auto memory = isolated.toolsMemory();
+    for (unsigned offset=0; offset<memory->temporary.size(); ++offset)
+        check(d20::SoundEdits::contains(offset)==(memory->temporary[offset]==43),
+              "sound revision address filter differs from recall layout");
     whole.runUntil(10);
     check(whole.snapshot().ticks == a.ticks, "past target rewound machine");
     bool rejected = false;

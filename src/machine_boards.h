@@ -1,4 +1,5 @@
 #pragma once
+#include "sound_edits.h"
 #include "la32_preview.h"
 // Internal bus models shared by the machine and diagnostic probes.
 #include "mcs96_cpu.h"
@@ -49,7 +50,7 @@ struct MainBoard {
     Mcs96Cpu cpu{};
     std::array<Byte, 0x4000> fixedRam{};
     BatteryRam batteryRam{};
-    std::uint64_t batteryRevision=0;
+    std::uint64_t batteryRevision=0, soundRevision=0;
     std::array<Byte, 0x200> keyboardScanRam{};
     std::array<Byte, 0x104> voiceRegisters{};
     std::array<Byte, 0xC0> voiceEventRegisters{};
@@ -114,8 +115,12 @@ struct MainBoard {
         else if(startup && address>=0x8000 && address<0xC000 && (bank==0x30 || bank==0x31)) {
             // No card is mounted; writes cannot persist.
         }
-        else if (address >= 0xC000)
-            fixedRam[address - 0xC000] = value;
+        else if (address >= 0xC000) {
+            const unsigned offset = address - 0xC000;
+            if (SoundEdits::contains(offset) && fixedRam[offset] != value)
+                ++soundRevision;
+            fixedRam[offset] = value;
+        }
         else if (startup && address >= 0x0400 && address < 0x04C0) {
             voiceEventRegisters[address - 0x0400] = value; ++voiceWrites;
         }

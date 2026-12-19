@@ -41,7 +41,12 @@ D20Editor::D20Editor(D20Processor& p) : AudioProcessorEditor(p), d20Processor(p)
     settings=std::make_unique<SettingsOverlay>([this]{closeSettings();});addChildComponent(*settings);
     toolsDialog=std::make_unique<ToolsOverlay>([this]{if(!pickerActive){toolsDialog->close();updateEditorSize();grabKeyboardFocus();}});addChildComponent(*toolsDialog);
     toolsDialog->file.onClick=[this]{toolsFile(0);};toolsDialog->midi.onClick=[this]{toolsFile(2);};toolsDialog->factory.onClick=[this]{toolsFile(3);};
-    toolsDialog->onOpen=[this]{const auto v=d20Processor.tools->view();if(!v.document&&!v.busy&&d20Processor.session.view().loaded)d20Processor.tools->live();};
+    toolsDialog->onOpen = [this] {
+        // A host can open the overlay before attaching the editor to a window.
+        refreshEditor();
+        const auto view = d20Processor.tools->view();
+        if (!view.document && !view.busy && current.loaded) d20Processor.tools->live();
+    };
     toolsDialog->d110.onClick=[this]{toolsFile(4);};toolsDialog->live.onClick=[this]{d20Processor.tools->live();};toolsDialog->cancel.onClick=[this]{d20Processor.tools->cancel();};
     toolsDialog->mounted.onClick=[this]{auto media=d20Processor.session.savedState()->floppy;const auto state=d20Processor.floppies->view();if(media&&state.ready)d20Processor.tools->mounted(juce::File(state.executable),*media);};
     toolsDialog->files.onChange=[this]{if(toolsDialog->files.getSelectedId()>0)d20Processor.tools->selectMounted(toolsDialog->files.getText().toStdString());};
@@ -204,13 +209,13 @@ D20Editor::D20Editor(D20Processor& p) : AudioProcessorEditor(p), d20Processor(p)
     updateEditorSize();
     (void)d20Processor.consumeIncomingNotes(); // Discard old flashes; retain currently held notes.
     startTimerHz(15);
-    timerCallback();
+    refreshEditor();
 }
 D20Editor::~D20Editor(){
     stopTimer();panel.releaseHeldButtons();chooser.reset();if(toolsDialog)toolsDialog->close();toolsDialog.reset();if(settings)settings->close();settings.reset();
     if(pickerActive)anyPickerActive.store(false,std::memory_order_release);
 }
-void D20Editor::showSettings(unsigned page){if(pickerActive)return;panel.releaseHeldButtons();defaultsVisible=false;settings->show(page);updateEditorSize();timerCallback();}
+void D20Editor::showSettings(unsigned page){if(pickerActive)return;panel.releaseHeldButtons();defaultsVisible=false;settings->show(page);updateEditorSize();refreshEditor();}
 void D20Editor::closeSettings(){if(pickerActive)return;settings->close();updateEditorSize();grabKeyboardFocus();}
 void D20Editor::updateEditorSize(){
     panel.setKeyboardVisible(d20Processor.showKeyboard);
@@ -257,18 +262,25 @@ juce::String D20Editor::audioDiagnostics(const d20::HostSession::View& view) con
 #else
     const juce::String scheduling;
 #endif
+    const auto& rejects = d20Processor.midiRejections();
     return "Audio: " + juce::String(view.audioSampleRate) + " Hz / " + juce::String(view.audioBlockFrames)
         + " frames | Pipeline: " + juce::String(d20Processor.pipelineLatencySamples())
         + " samples | Peak render: " + juce::String(view.peakRenderMicros)
         + " us | Peak queue wait: " + juce::String(view.peakWaitMicros)
         + " us | Peak input queue: " + juce::String(view.peakAudioQueue) + " blocks"
-        + " | Peak rendered queue: " + juce::String(view.peakRenderedQueue) + " packets"
+        + " | Peak rendered queue: " + juce::String(view.peakRenderedQueue) + " frames"
         + " | Peak MIDI queue: " + juce::String(view.peakMidiQueue) + " bytes"
         + "\nDirect SysEx output errors: " + juce::String(view.directSysexErrors)
         + "\nCurrent stream: " + juce::String(view.streamBlocks) + " rendered blocks | "
         + juce::String(view.streamUnderrunFrames) + " underrun frames | "
         + juce::String(view.streamDroppedBlocks) + " dropped blocks | "
         + juce::String(view.streamRecoveries) + " recoveries"
+        + "\nMIDI rejects: invalid " + juce::String(rejects.invalid.load())
+        + ", capacity " + juce::String(rejects.capacity.load())
+        + ", unavailable " + juce::String(rejects.unavailable.load())
+        + ", output " + juce::String(rejects.output.load())
+        + ", direct " + juce::String(rejects.direct.load())
+        + (view.lastAudioError.empty() ? juce::String{} : "\nLast audio error: " + juce::String(view.lastAudioError))
         + (scheduling.isEmpty() ? juce::String{} : "\nWindows audio scheduling: " + scheduling);
 }
 void D20Editor::choose(bool preset) {
@@ -306,7 +318,7 @@ std::array<juce::TextButton*,10> D20Editor::floppyControls() {
 void D20Editor::showFloppyContextMenu(juce::Point<int> screenPosition) {
     if (pickerActive || settings->isVisible() || toolsDialog->isVisible()) return;
     panel.releaseHeldButtons();
-    timerCallback();
+    refreshEditor();
     juce::PopupMenu menu;
     const juce::Component::SafePointer<D20Editor> safe(this);
     const auto selectedDrive = d20Processor.floppies->view();
@@ -315,11 +327,12 @@ void D20Editor::showFloppyContextMenu(juce::Point<int> screenPosition) {
     for (int index = 0; index < floppyDrive.getNumItems(); ++index) {
         const auto drive = index - 1;
         juce::PopupMenu::Item choice(floppyDrive.getItemText(index));
-        choice.setEnabled(drive < 0 || cliReady).setTicked(drive == selectedDrive.physicalDrive)
+        choice.setEnabled(floppyDrive.isItemEnabled(index + 1)).setTicked(drive == selectedDrive.physicalDrive)
             .setAction([safe, drive] {
                 if (!safe || safe->pickerActive) return;
-                safe->timerCallback();
-                if (safe->floppyDrive.isEnabled()) safe->d20Processor.floppies->selectDrive(drive);
+                safe->refreshEditor();
+                if (safe->floppyDrive.isEnabled() && safe->floppyDrive.isItemEnabled(drive + 2))
+                    safe->d20Processor.floppies->selectDrive(drive);
             });
         modes.addItem(std::move(choice));
     }
@@ -335,7 +348,7 @@ void D20Editor::showFloppyContextMenu(juce::Point<int> screenPosition) {
         juce::PopupMenu::Item item(title);
         item.setEnabled(button->isEnabled()).setAction([safe, button] {
             if (!safe || safe->pickerActive || safe->settings->isVisible() || safe->toolsDialog->isVisible()) return;
-            safe->timerCallback();
+            safe->refreshEditor();
             if (button->isEnabled() && button->onClick) button->onClick();
         });
         menu.addItem(std::move(item));
@@ -408,7 +421,18 @@ void D20Editor::updateFloppyControls(const FloppyManager::View& floppy, const st
 }
 
 void D20Editor::timerCallback() {
-    const int interval = isShowing() ? 1000 / 15 : 250;
+    // Hidden editors still deliver pending project-change notifications.
+    if (!isShowing() && (previouslyShown || !isVisible()) && !userChangePending && !pickerActive) {
+        if (getTimerInterval() != 250) startTimer(250);
+        return;
+    }
+    refreshEditor();
+}
+
+void D20Editor::refreshEditor() {
+    const bool showing = isShowing();
+    previouslyShown |= showing;
+    const int interval = showing ? 1000 / 15 : 250;
     if (getTimerInterval() != interval) startTimer(interval);
     current = d20Processor.session.view();
     const auto floppy=d20Processor.floppies->view();const auto savedState=d20Processor.session.savedState();const auto& media=savedState->floppy;
@@ -483,11 +507,11 @@ void D20Editor::timerCallback() {
             : "Select a compatible FluxEngine CLI to enable native file operations. " + floppy.status);
         floppyDetails.setText(floppyStatus.getText(), juce::dontSendNotification);
         floppyDetails.setTooltip(floppyDetails.getText());
-    const auto mediaStatus = current.machine.floppyBusy ? juce::String("Floppy active")
-        : current.floppyMessage.find("busy") != std::string::npos ? juce::String(current.floppyMessage)
-        : (floppy.completed != 0 || floppy.floppyActive) ? floppy.status : juce::String{};
-
-        auto message = mediaStatus;
+        juce::String message;
+        if (!current.floppyError.empty()) message = juce::String(current.floppyError);
+        else if (floppy.saveError.isNotEmpty()) message = floppy.saveError;
+        else if (current.machine.floppyBusy) message = "Floppy active";
+        else if (floppy.completed || floppy.floppyActive || floppy.recoveryPending) message = floppy.status;
         if (floppy.recoveryPending && floppy.recoveryFilename.isNotEmpty()
             && !message.contains(floppy.recoveryFilename))
             message += (message.isEmpty() ? juce::String{} : juce::String("\n"))
@@ -539,7 +563,7 @@ void D20Editor::resized() {
     putFloppyFile.setBounds(354,238,161,32);showFloppyFiles.setBounds(531,238,161,32);
     floppyHelp.setBounds(0,276,692,38);
 }
-void D20Editor::showTools(unsigned operation){if(pickerActive)return;panel.releaseHeldButtons();settings->close();toolsDialog->show(operation);updateEditorSize();timerCallback();}
+void D20Editor::showTools(unsigned operation){if(pickerActive)return;panel.releaseHeldButtons();settings->close();toolsDialog->show(operation);updateEditorSize();}
 void D20Editor::toolsFile(unsigned operation){
     const auto options=toolsDialog->options();const auto d110Options=toolsDialog->d110Options();
     const bool batch=operation==2&&d20::tools::midiBatch(options);
@@ -618,7 +642,7 @@ std::function<void(int)> D20Editor::defaultResponse(d20::startup::Action action,
         juce::String error;
         if (result) error=safe->d20Processor.changeDefault(action,confirmed);
         safe->refreshDefaults();
-        safe->timerCallback();
+        safe->refreshEditor();
         if (error.isNotEmpty())
             juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
                 "Startup default",error,"OK",safe->settings.get());
@@ -631,7 +655,7 @@ void D20Editor::defaultAction(d20::startup::Action action) {
     const auto apply=defaultResponse(action,question.isNotEmpty());
     if (question.isEmpty()) return apply(1);
     confirming=true;
-    timerCallback();
+    refreshEditor();
     juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::WarningIcon,"Startup default",question,
         action==Action::clear?"Delete":"Replace","Cancel",settings.get(),juce::ModalCallbackFunction::create(apply));
 }

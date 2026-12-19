@@ -1,4 +1,5 @@
 #pragma once
+#include "midi_limits.h"
 #include <array>
 #include <algorithm>
 #include <atomic>
@@ -36,6 +37,16 @@ struct AudioBlock {
     std::array<MidiEvent, 128> events{};
     unsigned byteCount=0;
     std::array<std::uint8_t,8192> bytes{};
+    bool validLayout() const noexcept {
+        if (count > events.size() || byteCount > bytes.size() || end < start) return false;
+        for (unsigned i=0; i<count; ++i) {
+            const auto& event = events[i];
+            if (!event.size || event.size > maxMidiMessageBytes || event.tick < start || event.tick >= end)
+                return false;
+            if (event.size > 3 && unsigned(event.offset) + event.size > byteCount) return false;
+        }
+        return true;
+    }
     void copyUsedFrom(const AudioBlock& other) noexcept {
         sysexRoute = other.sysexRoute;
         generation=other.generation; stream=other.stream; start=other.start; end=other.end;
@@ -48,7 +59,8 @@ struct AudioBlock {
 struct RenderedAudio {
     std::uint64_t generation = 0, stream = 0, sampleStart = 0;
     unsigned frames = 0;
-    std::array<float,512> stereo{}; // 256 frames per packet
+    static constexpr unsigned capacity = 256;
+    std::array<float,2*capacity> stereo{};
 };
 // One audio producer, one worker consumer. Fixed storage, no locks/allocations.
 template<class T, unsigned Capacity> class SpscRing {

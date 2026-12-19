@@ -8,7 +8,14 @@
 #include <map>
 class FloppyManager {
 public:
-    struct View {bool ready=false,busy=true,floppyActive=false;juce::String executable,rememberedLocation,status="Native File Operations Disabled";std::uint64_t completed=0,activitySerial=0;int physicalDrive=-1;bool recoveryPending=false,recoveryFolderAvailable=false;juce::String recoveryFilename;};
+    struct View {
+        bool ready = false, busy = true, floppyActive = false;
+        juce::String executable, rememberedLocation, status = "Native File Operations Disabled";
+        std::uint64_t completed = 0, activitySerial = 0;
+        int physicalDrive = -1;
+        bool recoveryPending = false, recoveryFolderAvailable = false;
+        juce::String recoveryFilename, saveError;
+    };
     explicit FloppyManager(d20::HostSession&, juce::File shutdownRecoveryFolder = {});
     ~FloppyManager();
     View view() const;

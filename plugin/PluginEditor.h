@@ -11,8 +11,11 @@ public:
     void resized() override;
 private:
     void timerCallback() override;
+    void refreshEditor();
+    bool previouslyShown = false;
     void visibilityChanged() override {
         if (!isShowing()) panel.releaseHeldButtons();
+        else if (settings && toolsDialog) refreshEditor();
     }
     void showSettings(unsigned);
     void closeSettings();

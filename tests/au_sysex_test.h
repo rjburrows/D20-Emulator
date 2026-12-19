@@ -65,6 +65,13 @@ void auSysexIsolation() {
                   "direct AU checksum enforcement lost");
         } else {
             check(view.sysexInput.stopped && p.rejectedMidiCount()==1, "non-AU route policy changed");
+            check(p.midiRejections().invalid.load()==1, "malformed frame not classified");
+            midi.clear();
+            for (int i=0; i<130; ++i)
+                midi.addEvent(juce::MidiMessage::controllerEvent(5,1,64),0);
+            p.processBlock(audio,midi);
+            check(p.midiRejections().capacity.load()==2 && p.rejectedMidiCount()==3,
+                  "event capacity rejects not classified");
         }
         p.releaseResources();
     }

@@ -119,7 +119,16 @@ juce::String FloppyManager::preserveRecovery(const std::vector<d20::Byte>& image
     }
 }
 FloppyManager::View FloppyManager::view()const{std::lock_guard<std::mutex> lock(mutex);return current;}
-bool FloppyManager::enqueue(Job j,bool finishingImport){std::lock_guard<std::mutex> lock(mutex);if((quitting&&!finishingImport)||jobs.size()>=8)return false;jobs.push_back(std::move(j));current.busy=true;if(jobs.back().action!=Action::Probe)current.floppyActive=true;wake.notify_one();return true;}
+bool FloppyManager::enqueue(Job job, bool finishingImport) {
+    constexpr unsigned maxJobs = 8;
+    std::lock_guard<std::mutex> lock(mutex);
+    if ((quitting && !finishingImport) || jobs.size() >= maxJobs) return false;
+    jobs.push_back(std::move(job));
+    current.busy = true;
+    if (jobs.back().action != Action::Probe) current.floppyActive = true;
+    wake.notify_one();
+    return true;
+}
 bool FloppyManager::locate(const juce::File& f,bool remember){return enqueue({Action::Probe,f,{},remember});}
 bool FloppyManager::selectDrive(int drive) {
     const auto state = session.view();
@@ -153,11 +162,21 @@ bool FloppyManager::putFile(const juce::File& f){return enqueue({Action::Put,f,s
 void FloppyManager::persist(const d20::FloppyState& f){
     if (f.link && f.link->physicalDrive >= 0) {
         require(bool(f.image), "No physical floppy working image to save");
-        require(enqueue({Action::WritePhysical, {}, f}), "Physical write could not be queued; project snapshot retained");
+        if (!enqueue({Action::WritePhysical, {}, f})) {
+            std::lock_guard<std::mutex> lock(mutex);
+            recoveryImage = f.image;
+            current.recoveryPending = true;
+            current.recoveryFilename.clear();
+            current.status = current.saveError = "Physical write could not be queued. Use Save Recovery Image.";
+        }
         return;
     }
     if (view().physicalDrive >= 0) return;
-    require(enqueue({Action::Save,juce::File(juce::String::fromUTF8(f.path.c_str())),f}),"External floppy save could not be queued; project snapshot retained. Retry with Save Floppy As.");}
+    const auto file = juce::File(juce::String::fromUTF8(f.path.c_str()));
+    if (!enqueue({Action::Save, file, f})) {
+        throw std::runtime_error("External floppy save could not be queued; project snapshot retained. Retry with Save Floppy As.");
+    }
+}
 void FloppyManager::mount(const d20::FloppyState& media, const d20::FloppyState* expected){
     std::future<std::string> completion;
     require(session.insertFloppy(media, expected, &completion),
@@ -672,7 +691,18 @@ void FloppyManager::work(){
                     }
                 }
             }
-        }catch(const std::exception& error){status=error.what();
+            if (job.action == Action::Save || job.action == Action::SaveAs
+                || job.action == Action::Insert || job.action == Action::Eject
+                || job.action == Action::Refresh || job.action == Action::SaveRecovery) {
+                std::lock_guard<std::mutex> lock(mutex);
+                current.saveError.clear();
+            }
+        } catch (const std::exception& error) {
+            status = error.what();
+            if (job.action == Action::Save || job.action == Action::SaveAs) {
+                std::lock_guard<std::mutex> lock(mutex);
+                current.saveError = status;
+            }
             if (job.action == Action::WritePhysical) {
                 if (status.containsIgnoreCase("write protected") || status.containsIgnoreCase("write-protected"))
                     status = "Physical floppy is write-protected";

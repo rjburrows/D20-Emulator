@@ -217,6 +217,7 @@ void outputTransport(const std::shared_ptr<const d20::Firmware>& images) {
     const auto recoveryDeadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
     while((host.audioGeneration()==gen||!(host.audioGeneration()&1))&&std::chrono::steady_clock::now()<recoveryDeadline)std::this_thread::yield();
     check(host.audioGeneration()!=gen&&(host.audioGeneration()&1),"transport did not automatically recover");
+    check(host.view().lastAudioError == "Invalid host audio block", "invalid block classified as saturation");
     l.fill(0);r.fill(0);host.readAudio(l.data(),r.data(),16,64,gen,newStream,32);
     for(float v:l)check(v==0,"failed stream emitted audio");
 }
@@ -315,6 +316,7 @@ void overflowRecovery(const std::shared_ptr<const d20::Firmware>& images) {
     d20::AudioBlock p;p.generation=recovered;p.stream=stream;p.ticket=1000;p.sampleRate=32000;p.samples=256;p.sampleStart=(block+1)*256;p.start=(block+1)*96000;p.end=p.start+96000;
     check(host.enqueueAudio(p)&&host.awaitOfflineAudio(1000,recovered),"recovered transport rejected playback");
     host.readAudio(left.data(),right.data(),256,p.sampleStart,recovered,stream,0);
+    check(host.view().lastAudioError == "Rendered audio queue full", "transport recovery lost fault details");
     check(left[0]>0&&host.view().transportRecoveries==1&&host.view().machine.fault.empty()&&host.savedState()->battery->at(100)==73,"automatic recovery lost audio or saved sound RAM");
     std::cout<<"PASS: host suspension/output-queue exhaustion automatically resumes playback without resetting retained RAM.\n";
 }

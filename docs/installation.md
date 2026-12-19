@@ -7,10 +7,13 @@ Python, JUCE and compiler tools are needed only for building, not for running.
 
 ## Download installers
 
-Sign in to GitHub and open [macOS and Windows installer downloads](https://github.com/rjburrows/D20-Emulator/actions/workflows/package.yml?query=branch%3Amain+is%3Asuccess).
-Select the latest successful run, scroll to **Artifacts**, and download
-**D20Emulator-installers**. Extract the archive to find the universal macOS
-`.pkg` and Windows x64 `Setup.exe`. GitHub keeps the combined download for 14 days.
+[D-20 Emulator 0.1.58 pre-release](https://github.com/rjburrows/D20-Emulator/releases/tag/v0.1.58) · No GitHub account required.
+
+- [macOS universal installer (.pkg)](https://github.com/rjburrows/D20-Emulator/releases/download/v0.1.58/D20Emulator-0.1.58-macOS-universal.pkg) for Apple silicon and Intel
+- [Windows x64 installer (.exe)](https://github.com/rjburrows/D20-Emulator/releases/download/v0.1.58/D20Emulator-0.1.58-Windows-x64-Setup.exe)
+
+For manual installation ZIPs and SHA-256 checksums, expand **Assets** on the
+pre-release page. The source archives contain code only. Supply your own ROMs.
 
 ## Choose a build
 
@@ -91,7 +94,10 @@ buffer selected in its host. Device and driver buffering adds to the
 emulator's own pipeline, shown in **Config → Copy diagnostics**. At 48 kHz
 with a 480-sample Windows buffer, the pipeline adds 720 samples (15 ms).
 The diagnostics report peak time waiting for the audio worker, peak render
-time, input queue depth and counters since the stream started. On Windows,
+time, input queue depth in blocks and rendered output depth in stereo frames.
+The current stream counters reset when the audio device restarts. Copy diagnostics
+also includes the last audio error and separates MIDI rejects by invalid input,
+capacity, unavailable processing, output and direct input. On Windows,
 they also show whether the render worker obtained MMCSS Audio scheduling.
 The activity LED reports the firmware's response and can light before buffered audio
 reaches the output.
