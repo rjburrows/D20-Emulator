@@ -7,7 +7,7 @@ void sysexInputHost(){
     std::copy(std::begin(receiver),std::end(receiver),images->sequencer.begin());
     d20::HostSession host({},[](const auto&){return std::make_unique<RampRenderer>();});
     check(host.submit(d20::HostSession::Action::Load,images),"serial receiver load rejected");finished(host,1);
-    const auto generation=host.audioGeneration(),stream=host.startStream();unsigned sample=0,ticket=0;
+    const auto generation=host.audioGeneration();auto stream=host.startStream();unsigned sample=0,ticket=0;
     const auto audio=[&](unsigned count,bool note=false,bool recover=false){d20::AudioBlock block;block.generation=generation;block.stream=stream;block.ticket=++ticket;block.sampleRate=48000;block.samples=count;block.sampleStart=sample;block.start=std::uint64_t(sample)*250;block.end=block.start+count*250;
         if(note){block.count=1;block.events[0].size=3;block.events[0].tick=block.start;block.events[0].data={0x90,60,100};}
         if (recover) {
@@ -56,6 +56,16 @@ void sysexInputHost(){
     check(!host.view().queuedSysexFiles&&!host.view().sysexInput.queuedFrames&&!host.view().sysexInput.stopped,"input reset did not cancel old file imports before admitting the new stream");
     check(host.receiveSysex(write.data(),unsigned(write.size())),"port-change fixture rejected");host.sysexSourceChanged();
     check(host.view().sysexInput.stopped&&host.view().sysexInput.error.find("port changed")!=std::string::npos,"source change did not flag interrupted input");host.resetSysexInput();
+    // A queued import may run between prepareToPlay and the first callback.
+    host.startStream(false);
+    stream=host.startStream();
+    sample=0;
+    check(host.importSysex(std::make_shared<const std::vector<d20::Byte>>(write)),
+          "restart import rejected");
+    host.toolsSnapshot().get(); // FIFO barrier, no timing assumption.
+    check(host.audioGeneration()==generation,"import retired the newly prepared audio generation");
+    for (unsigned n=0; n<40; ++n) audio(480);
+    check(!host.view().droppedBlocks && !host.view().sysexInput.stopped,"first audio lost after restart");
     // Finish the independent half-second panel settling interval after file import.
     for (unsigned n=0; n<30; ++n) audio(480);
     host.startStream(false);

@@ -760,9 +760,17 @@ void HostSession::work() {
     const auto relayCompletions=[&] {if(machine&&renderer)machine->completeVoices(renderer->takeVoiceCompletions());};
     const auto pauseForIdle=[&] {
         if(transport.rendering || transport.generation) {
-            generation.store((generation.load(std::memory_order_relaxed)+2)&~std::uint64_t(1),std::memory_order_release);
-            transport.rendering=false;if(renderer)renderer->silence();relayCompletions();transport.generation=0;
-            generation.fetch_or(1,std::memory_order_release);
+            // A device restart already retired all output for the old stream.
+            // Changing generation again would discard the first new block if
+            // a pending SysEx import was serviced before it.
+            const bool sameStream=transport.stream==stream.load(std::memory_order_acquire);
+            if (sameStream)
+                generation.store((generation.load(std::memory_order_relaxed)+2)&~std::uint64_t(1),std::memory_order_release);
+            transport.rendering=false;
+            if (renderer) renderer->silence();
+            relayCompletions();
+            transport.generation=0;
+            if (sameStream) generation.fetch_or(1,std::memory_order_release);
         }
     };
     const auto flushOutput=[&] {

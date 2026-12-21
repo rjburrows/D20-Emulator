@@ -37,6 +37,10 @@ inline void stressPlayback(D20Processor& p, int rate, int seconds=3) {
     const auto v = p.session.view();
     p.releaseResources();
     check(std::isfinite(energy) && energy>0.01,"stress playback silent or nonfinite");
+    if (v.droppedBlocks || v.droppedMidi || v.underrunFrames || !v.machine.fault.empty())
+        std::cerr<<"Dropped blocks "<<v.droppedBlocks<<" dropped MIDI "<<v.droppedMidi
+                 <<" underrun frames "<<v.underrunFrames<<" fault "<<v.machine.fault
+                 <<" last error "<<v.lastAudioError<<std::endl;
     check(v.machine.fault.empty() && !v.droppedBlocks && !v.droppedMidi && !v.underrunFrames,
           "stress playback fault, loss or underrun");
 }
