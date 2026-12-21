@@ -181,3 +181,31 @@ SMF encoding sorts references instead of copying every event payload and uses
 a stack buffer for VLQs. Exact-byte tests cover stable ordering, unchanged
 inputs and the 28-bit delta limit. `tools/midi_encoding_benchmark.cpp` measures
 encoding only, including output comparison; no audio CPU improvement is inferred.
+
+## Capture capacity and interrupted transfers
+
+The SysEx page shows captured and remaining bytes. Capture holds up to 1 MiB
+of complete messages. If the next message would exceed the limit, capture
+stops and the warning remains until you clear the capture. Direct MIDI output
+continues independently. **Save Partial Capture** saves only the complete
+messages received before overflow. For a complete dump, clear capture and
+resend in smaller batches.
+
+If input stops after an incomplete message, stop the sender, reset input and
+resend the transfer. A stopped queue alone no longer keeps the firmware clock
+running while a DAW suspends audio. Resetting input and clearing output capture
+are separate operations.
+
+If a MIDI burst exceeds the event or firmware queue capacity, the emulator
+retries lost note releases and sustain pedal lifts through the firmware MIDI
+input. Repeated releases may be combined. The recovered release count covers
+the lifetime of this instance. It counts messages queued for the firmware,
+not proof that every original event arrived on time.
+
+### Outgoing MIDI interruptions
+
+If the outgoing byte queue fills, the plug-in discards the interrupted frame
+and resets running status. It requests sustain release and All Notes Off on
+all channels. If the DAW cannot fit a complete event, the plug-in counts the
+rejection and retries lost releases when buffer space returns. Resend a lost
+SysEx transfer in full. The plug-in does not automatically repeat it.

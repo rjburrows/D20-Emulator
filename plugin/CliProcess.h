@@ -9,6 +9,9 @@
 #include <stdexcept>
 
 namespace d20 {
+struct WriteProtected final : std::runtime_error {
+    WriteProtected() : std::runtime_error("Physical floppy is write-protected") {}
+};
 // Worker-only. Drain stdout/stderr while the child runs: waiting for exit
 // first can deadlock when its pipe fills. A watchdog bounds blocked reads.
 using CliStart = std::function<bool(juce::ChildProcess&, const juce::StringArray&)>;
@@ -60,7 +63,11 @@ inline juce::String runCli(const juce::StringArray& command,int timeoutMs,
     if(timedOut.load(std::memory_order_acquire)||!exited)
         throw std::runtime_error("FluxEngine CLI timed out; instrument playback is unaffected");
     const auto text=output.toString();
-    if(child.getExitCode()!=0)throw std::runtime_error("FluxEngine CLI: "+text.substring(0,2000).toStdString());
+    if (child.getExitCode()!=0) {
+        if (command[1]=="write" && (text.containsIgnoreCase("write protected")
+            || text.containsIgnoreCase("write-protected"))) throw WriteProtected{};
+        throw std::runtime_error("FluxEngine CLI: "+text.substring(0,2000).toStdString());
+    }
     return text;
 }
 }

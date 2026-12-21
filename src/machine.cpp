@@ -146,6 +146,7 @@ void Machine::restoreSoundEdits(const SoundEdits& edits) {
     std::copy(in,edits.bytes.end(),ram.begin()+SoundEdits::toneOffset);
 }
 
+const BatteryRam& Machine::batteryView() const noexcept { return state->main.batteryRam; }
 BatteryRam Machine::batteryRam() const { return state->main.batteryRam; }
 std::uint64_t Machine::ticks() const noexcept { return state->ticks(); }
 std::shared_ptr<const ToolsMemory> Machine::toolsMemory(std::uint64_t generation) const {

@@ -1,4 +1,6 @@
 #pragma once
+#include "midi_release.h"
+#include <memory>
 #include "midi_limits.h"
 #include <array>
 #include <algorithm>
@@ -26,7 +28,7 @@ struct MidiEvent {
     std::uint16_t size = 0,offset=0;
     std::array<std::uint8_t, 3> data{};
 };
-struct AudioBlock {
+struct AudioDescriptor {
     std::uint64_t generation = 0, stream = 0, start = 0, end = 0;
     std::uint64_t ticket = 0, queuedMicros = 0;
     unsigned sampleRate = 0, samples = 0;
@@ -36,25 +38,31 @@ struct AudioBlock {
     unsigned count = 0;
     std::array<MidiEvent, 128> events{};
     unsigned byteCount=0;
-    std::array<std::uint8_t,8192> bytes{};
+    static constexpr unsigned payloadLimit = 8192;
+    MidiReleases releases;
     bool validLayout() const noexcept {
-        if (count > events.size() || byteCount > bytes.size() || end < start) return false;
+        if (count > events.size() || byteCount > payloadLimit || end < start) return false;
+        auto previous = start;
         for (unsigned i=0; i<count; ++i) {
             const auto& event = events[i];
-            if (!event.size || event.size > maxMidiMessageBytes || event.tick < start || event.tick >= end)
+            if (!event.size || event.size > maxMidiMessageBytes || event.tick < previous || event.tick >= end)
                 return false;
+            previous = event.tick;
             if (event.size > 3 && unsigned(event.offset) + event.size > byteCount) return false;
         }
         return true;
     }
-    void copyUsedFrom(const AudioBlock& other) noexcept {
+    void copyUsedFrom(const AudioDescriptor& other) noexcept {
         sysexRoute = other.sysexRoute;
         generation=other.generation; stream=other.stream; start=other.start; end=other.end;
         ticket=other.ticket; queuedMicros=other.queuedMicros; sampleRate=other.sampleRate; samples=other.samples;
         sampleStart=other.sampleStart; realtime=other.realtime; count=other.count; byteCount=other.byteCount;
         std::copy_n(other.events.begin(),count,events.begin());
-        std::copy_n(other.bytes.begin(),byteCount,bytes.begin());
+        if (other.releases.pending() || releases.pending()) releases = other.releases;
     }
+};
+struct AudioBlock : AudioDescriptor {
+    std::array<std::uint8_t,payloadLimit> bytes{};
 };
 struct RenderedAudio {
     std::uint64_t generation = 0, stream = 0, sampleStart = 0;
@@ -100,5 +108,42 @@ private:
     std::array<T, Capacity> items{};
     alignas(64) std::atomic<unsigned> read{0};
     alignas(64) std::atomic<unsigned> write{0};
+};
+
+// The descriptor queue publishes and retires the corresponding payload bytes.
+// Even 64 maximum-size blocks fit. Ordinary MIDI leaves the pool untouched.
+class AudioInputQueue {
+    static constexpr unsigned slots = 64;
+    static constexpr unsigned capacity = slots * AudioDescriptor::payloadLimit;
+    SpscRing<AudioDescriptor, slots+1> queue;
+    // Default initialization deliberately avoids touching 512 KiB per instance.
+    std::unique_ptr<std::uint8_t[]> pool{new std::uint8_t[capacity]};
+    alignas(64) unsigned writeOffset = 0;
+    alignas(64) unsigned readOffset = 0;
+public:
+    bool empty() const noexcept { return queue.empty(); }
+    unsigned pending() const noexcept { return queue.pending(); }
+    bool push(const AudioBlock& block, std::uint64_t time) noexcept {
+        if (block.count > block.events.size() || block.byteCount > block.bytes.size()) return false;
+        return queue.pushWith([&](AudioDescriptor& slot) {
+            slot.copyUsedFrom(block);
+            slot.queuedMicros = time;
+            if (!block.byteCount) return;
+            const auto first = std::min(block.byteCount, capacity-writeOffset);
+            std::copy_n(block.bytes.data(), first, pool.get()+writeOffset);
+            std::copy_n(block.bytes.data()+first, block.byteCount-first, pool.get());
+            writeOffset = (writeOffset+block.byteCount)%capacity;
+        });
+    }
+    bool pop(AudioBlock& block) noexcept {
+        return queue.popWith([&](const AudioDescriptor& slot) {
+            block.copyUsedFrom(slot);
+            if (!slot.byteCount) return;
+            const auto first = std::min(slot.byteCount, capacity-readOffset);
+            std::copy_n(pool.get()+readOffset, first, block.bytes.data());
+            std::copy_n(pool.get(), slot.byteCount-first, block.bytes.data()+first);
+            readOffset = (readOffset+slot.byteCount)%capacity;
+        });
+    }
 };
 }

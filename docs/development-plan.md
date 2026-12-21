@@ -1,6 +1,6 @@
 # Development plan
 
-**Current build: 0.1.58, experimental preview.** This document retains chronological checkpoints;
+**Current build: 0.1.59, experimental preview.** This document retains chronological checkpoints;
 older “pending” statements apply to their named versions. Current contracts,
 review findings and memory/function cross-references are in
 [the validation audit](validation-audit.md). AU on macOS is also a release target.
@@ -1803,3 +1803,12 @@ setup, status messages and recovery. See the
 - Windows Installed Apps now shows the same publisher as the U-110 and U-220 emulators.
 - Regression coverage includes short callbacks, concurrent buffer wraparound, state recall, Tools tempo and floppy recovery.
 - [Public preview downloads](https://github.com/rjburrows/D20-Emulator/releases/tag/v0.1.58) include installers, manual ZIPs and checksums.
+
+## MIDI recovery, project snapshots and diagnostics (0.1.59)
+
+- After a stream restart the firmware receives sustain-off and All Notes Off on each channel. Lost releases are retried on input and on host output. A gap in the outgoing MIDI byte stream resets frame assembly so a damaged dump cannot be joined to its continuation.
+- A faulted SysEx input can settle while playback is suspended. Capture reserves a 1 MiB buffer at initialization, keeps whole messages and asks before saving an incomplete dump. Capture overflow is separate from direct output failures.
+- Each instance reuses up to three battery buffers, comparing 1 KiB pages and copying changed pages. If all are in use, a separate snapshot preserves earlier saves. Repeated DAW saves can reuse the encoding of an unchanged snapshot.
+- Physical floppy recovery images are read back before success is reported. Another write cannot replace pending recovery data.
+- Config diagnostics include callback timing and render percentiles. The worker, settings pages and floppy operations have separate helpers. The macOS standalone app uses the native menu for options.
+- See [testing](testing.md) for endurance checks and [public preview downloads](https://github.com/rjburrows/D20-Emulator/releases/tag/v0.1.59) for the installers.

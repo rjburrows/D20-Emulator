@@ -8,8 +8,13 @@ void sysexInputHost(){
     d20::HostSession host({},[](const auto&){return std::make_unique<RampRenderer>();});
     check(host.submit(d20::HostSession::Action::Load,images),"serial receiver load rejected");finished(host,1);
     const auto generation=host.audioGeneration(),stream=host.startStream();unsigned sample=0,ticket=0;
-    const auto audio=[&](unsigned count,bool note=false){d20::AudioBlock block;block.generation=generation;block.stream=stream;block.ticket=++ticket;block.sampleRate=48000;block.samples=count;block.sampleStart=sample;block.start=std::uint64_t(sample)*250;block.end=block.start+count*250;
+    const auto audio=[&](unsigned count,bool note=false,bool recover=false){d20::AudioBlock block;block.generation=generation;block.stream=stream;block.ticket=++ticket;block.sampleRate=48000;block.samples=count;block.sampleStart=sample;block.start=std::uint64_t(sample)*250;block.end=block.start+count*250;
         if(note){block.count=1;block.events[0].size=3;block.events[0].tick=block.start;block.events[0].data={0x90,60,100};}
+        if (recover) {
+            const d20::Byte off[]{0x80,60,0}, pedal[]{0xb0,64,0};
+            block.releases.remember(off,3);
+            block.releases.remember(pedal,3);
+        }
         check(host.enqueueAudio(block)&&host.awaitOfflineAudio(ticket,generation),"SysEx burst changed audio generation or stalled playback");
         std::vector<float> left(count),right(count);host.readAudio(left.data(),right.data(),count,sample,generation,stream,0);sample+=count;
     };
@@ -25,6 +30,13 @@ void sysexInputHost(){
     audio(480);audio(480,true);for(unsigned n=0;n<30;++n)audio(480);
     memory=host.toolsSnapshot().get();auto tail=memory->sequencer.begin()+expected.size();
     check(std::equal(large.begin(),large.end(),tail)&&std::equal(tail+large.size(),tail+large.size()+3,std::array<d20::Byte,3>{0x90,60,100}.begin()),"host notes were inserted inside SysEx");
+    audio(480,false,true);
+    audio(480);
+    memory = host.toolsSnapshot().get();
+    const std::array<d20::Byte,6> recovered{0x80,60,0,0xb0,64,0};
+    check(std::equal(recovered.begin(), recovered.end(),
+                     memory->sequencer.begin()+expected.size()+large.size()+3),
+          "lost release events did not reach the firmware serial input");
     const auto before=host.view().machine.midiRxBytes;
     std::vector<d20::Byte> write{0xf0,0x41,0x10,0x16,0x12,3,1,0x10,60,48,0xf7};
     check(host.receiveSysex(write.data(),unsigned(write.size()))&&host.receiveSysex(write.data(),unsigned(write.size())),"safe playback packets rejected");
@@ -44,5 +56,22 @@ void sysexInputHost(){
     check(!host.view().queuedSysexFiles&&!host.view().sysexInput.queuedFrames&&!host.view().sysexInput.stopped,"input reset did not cancel old file imports before admitting the new stream");
     check(host.receiveSysex(write.data(),unsigned(write.size())),"port-change fixture rejected");host.sysexSourceChanged();
     check(host.view().sysexInput.stopped&&host.view().sysexInput.error.find("port changed")!=std::string::npos,"source change did not flag interrupted input");host.resetSysexInput();
+    // Finish the independent half-second panel settling interval after file import.
+    for (unsigned n=0; n<30; ++n) audio(480);
+    host.startStream(false);
+    host.partialSysex(42);
+    host.sysexAssemblyError("interrupted test transfer");
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    const auto stopped = host.view();
+    check(stopped.sysexInput.stopped && stopped.sysexInput.partialBytes==42, "lost incomplete input diagnostic");
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    check(host.view().machine.ticks==stopped.machine.ticks, "faulted input kept suspended CPU running");
+    host.resetSysexInput();
+    check(host.receiveSysex(write.data(),unsigned(write.size())), "reset did not resume input");
+    const auto deadline = std::chrono::steady_clock::now()+std::chrono::seconds(3);
+    while (host.view().machine.midiRxBytes == stopped.machine.midiRxBytes &&
+           std::chrono::steady_clock::now()<deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    check(host.view().machine.midiRxBytes > stopped.machine.midiRxBytes, "idle input failed to resume");
     std::cout<<"PASS: selected-port FIFO bursts at varying block sizes, >256-byte atomic frames beside host notes, safe DT1 gaps, persistent checksum diagnostics and explicit recovery.\n";
 }

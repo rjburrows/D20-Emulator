@@ -864,6 +864,7 @@ void callback(D20Processor& processor) {
 }
 }
 #include "panel_perf_test.h"
+#include "processor_stress_test.h"
 #if JUCE_MAC
 void checkHostedClick();
 #endif
@@ -878,6 +879,14 @@ int main(int argc, char** argv) {
 #else
         setenv("D20_TEST_ROM_LOCATIONS",settingsFile.toRawUTF8(),1);
 #endif
+        if (argc==4 && std::string_view(argv[1])=="--endurance") {
+            processorEndurance(juce::File(argv[2]),juce::File(argv[3]));
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--stress") {
+            processorStress(juce::File(argv[2]), juce::File(argv[3]));
+            return 0;
+        }
 #if JUCE_MAC
         if (argc == 2 && std::string_view(argv[1]) == "--hosted-click") {
             checkHostedClick();

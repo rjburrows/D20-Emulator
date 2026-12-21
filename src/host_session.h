@@ -1,4 +1,5 @@
 #pragma once
+#include "audio_diagnostics.h"
 #include "rendered_fifo.h"
 #include "session_state.h"
 #include "audio_transport.h"
@@ -8,6 +9,7 @@
 #include "midi_stream.h"
 #include "direct_sysex_output.h"
 #include "sysex_input.h"
+#include "sysex_capture.h"
 #include <functional>
 #include <condition_variable>
 #include <deque>
@@ -37,10 +39,13 @@ public:
         SessionState::Startup startup=SessionState::Startup::initialized;
         std::string previousStateFile;
         unsigned masterVolume=1023;
+        AudioDiagnostics timings;
         unsigned audioSampleRate=0, audioBlockFrames=0, peakRenderMicros=0, peakWaitMicros=0, peakAudioQueue=0, peakRenderedQueue=0, peakMidiQueue=0;
         std::uint64_t streamBlocks=0, streamUnderrunFrames=0, streamDroppedBlocks=0, streamRecoveries=0;
         std::uint64_t transportRecoveries=0;
         bool directInterrupted = false;
+        bool captureIncomplete = false;
+        std::uint64_t recoveredReleases = 0;
         unsigned capturedSysexBytes=0,midiOutputErrors=0,directSysexErrors=0,queuedSysexFiles=0;
         SysexInput::View sysexInput;
         bool loaded = false, busy = false, audioReady = false, reverbReady = false;
@@ -82,9 +87,10 @@ public:
     static bool directOnly(unsigned route) noexcept { return (route & 1u) != 0; }
     void setSysexOutput(DirectSysexOutput::Sink);
     bool awaitDirectSysexOutput(std::chrono::milliseconds timeout) { return directSysex.awaitDrained(timeout); }
-    std::vector<Byte> capturedSysex() const;
+    SysexCapture::Snapshot captureSnapshot() const { return sysexCapture.snapshot(); }
+    std::vector<Byte> capturedSysex() const { return captureSnapshot().bytes; }
     void clearSysexCapture();
-    bool readMidi(MidiMessage&,std::uint64_t gen,std::uint64_t stream,std::uint64_t end,unsigned latency,unsigned& byteBudget) noexcept;
+    bool readMidi(MidiMessage&,std::uint64_t gen,std::uint64_t stream,std::uint64_t end,unsigned latency,unsigned& byteBudget, MidiReleases* recovery=nullptr) noexcept;
     std::uint64_t soundRevision() const noexcept { return soundChanges.load(std::memory_order_acquire); }
     std::shared_ptr<const SessionState> soundSnapshot() const;
     std::shared_ptr<const SessionState> savedState() const;
@@ -137,12 +143,11 @@ private:
     DefaultsWriter defaultsWriter;
     std::shared_ptr<std::atomic<std::uint64_t>> romLoadEpoch=std::make_shared<std::atomic<std::uint64_t>>(0);
     std::shared_ptr<const SessionState> saved, pendingRestore;
-    std::unique_ptr<SpscRing<AudioBlock,65>> audioQueue=std::make_unique<SpscRing<AudioBlock,65>>();
-    std::unique_ptr<SpscRing<MidiWireEvent,32769>> midiOutput=std::make_unique<SpscRing<MidiWireEvent,32769>>();
+    std::unique_ptr<AudioInputQueue> audioQueue=std::make_unique<AudioInputQueue>();
+    std::unique_ptr<MidiWireQueue<32768>> midiOutput=std::make_unique<MidiWireQueue<32768>>();
     MidiWireEvent midiReading{};bool midiReadingValid=false;
     MidiStream midiReader;std::uint64_t midiReadGeneration=0,midiReadStream=0;
-    mutable std::mutex midiMutex;
-    std::vector<Byte> sysexCapture;
+    SysexCapture sysexCapture;
     DirectSysexOutput directSysex;
     std::function<void(const FloppyState&)> floppyWriter;
     unsigned pendingImportCount=0; // Protected by mutex.
@@ -160,6 +165,7 @@ private:
     std::uint64_t processedTicket = 0; // Protected by mutex.
     enum class TransportFault : unsigned { None, InvalidBlock, InputFull, OutputFull, Worker };
     static_assert(std::atomic<TransportFault>::is_always_lock_free);
+    std::atomic<std::uint64_t> workerProgress{0};
     std::atomic<TransportFault> transportFault{TransportFault::None};
     bool streamRunning=false; // Guarded by mutex.
     std::atomic<std::uint64_t> generation{0}, stream{0}, droppedAudio{0};

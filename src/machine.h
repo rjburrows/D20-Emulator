@@ -90,6 +90,7 @@ public:
     SoundEdits soundEdits() const;
     void restoreSoundEdits(const SoundEdits&);
     BatteryRam batteryRam() const;
+    const BatteryRam& batteryView() const noexcept;
     std::uint64_t batteryRevision() const noexcept;
     const std::string& faultMessage() const noexcept { return fault; }
     std::shared_ptr<const ToolsMemory> toolsMemory(std::uint64_t generation=0) const;

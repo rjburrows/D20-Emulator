@@ -140,6 +140,9 @@ unsigned D20Processor::collectMidi(const juce::MidiBuffer& midi, int samples) {
             continue;
         if (block.count == block.events.size()
             || (size > 3 && block.byteCount + unsigned(size) > block.bytes.size())) {
+            if (metadata.samplePosition >= 0 && metadata.samplePosition < samples
+                && block.releases.remember(metadata.data, size))
+                incomingNotes.observe(metadata.data, size);
             ++capacity;
             continue;
         }
@@ -183,12 +186,29 @@ void D20Processor::deliverMidi(juce::MidiBuffer& midi, unsigned samples) {
     auto& message = outgoing;
     auto byteBudget = d20::HostMidiBuffer::wireByteBudget;
     unsigned rejectedOutput = 0;
-    if (session.readMidi(message,block.generation,streamId,outputSample+samples,latency,byteBudget)) {
+    const auto read = [&] {
+        return session.readMidi(message,block.generation,streamId,outputSample+samples,
+                                latency,byteBudget,&outputRecovery);
+    };
+    bool available = read();
+    if (available || outputRecovery.pending()) {
         d20::HostMidiBuffer output(midi,midiOutputReserve,block.realtime);
+        int offset = 0;
+        bool full = false;
         do {
-            const auto offset = message.sampleStart>outputSample ? int(message.sampleStart-outputSample) : 0;
-            if (!output.append(message.data.data(),message.size,offset)) ++rejectedOutput;
-        } while (session.readMidi(message,block.generation,streamId,outputSample+samples,latency,byteBudget));
+            if (!full) outputRecovery.drain([&](std::uint8_t status, std::uint8_t key) {
+                const std::uint8_t bytes[]{status,key,0};
+                return output.append(bytes,3,offset);
+            });
+            if (!available) break;
+            offset = message.sampleStart>outputSample ? int(message.sampleStart-outputSample) : 0;
+            if (!output.append(message.data.data(),message.size,offset)) {
+                full = true;
+                ++rejectedOutput;
+                outputRecovery.remember(message.data.data(),int(message.size));
+            }
+            available=read();
+        } while (available || outputRecovery.pending());
     }
     if (rejectedOutput) {
         rejectionCounts.output.fetch_add(rejectedOutput, std::memory_order_relaxed);
@@ -200,6 +220,7 @@ void D20Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffe
     audio.clear();
     if (prepared && audio.getNumSamples() > 0) {
         block.count=0;block.byteCount=0;
+        if (block.releases.pending()) block.releases = {};
         block.generation = session.audioGeneration(); block.stream = streamId;
         if (noteGeneration != block.generation) { incomingNotes.reset(); noteGeneration = block.generation; }
         block.ticket=++audioTicket;
@@ -234,7 +255,14 @@ void D20Processor::getStateInformation(juce::MemoryBlock& data) {
         snapshot.savedAtMs = juce::Time::currentTimeMillis();
         data = d20::encodeState(snapshot);
     } else {
-        data = d20::encodeState(*state);
+        // Published snapshots are immutable. A new snapshot, including a pending
+        // restore, must always supersede the previous project's bytes.
+        std::lock_guard<std::mutex> lock(stateCacheMutex);
+        if (encodedSnapshot.lock() != state) {
+            encodedState = d20::encodeState(*state);
+            encodedSnapshot = state;
+        }
+        data = encodedState;
     }
 }
 void D20Processor::setStateInformation(const void* bytes, int size) {

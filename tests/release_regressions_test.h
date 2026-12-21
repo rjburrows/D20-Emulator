@@ -101,6 +101,12 @@ void floppyShutdownWrites() {
     // An unconfigured controller cannot start a real hardware write.
     FloppyManager physicalDrive(session, recovery);
     physicalDrive.persist(physical);
+    auto later = physical;
+    later.image = std::make_shared<const std::vector<d20::Byte>>(edited->size(), 99);
+    bool refused = false;
+    try { physicalDrive.persist(later); }
+    catch (const std::runtime_error&) { refused = true; }
+    check(refused, "second write admitted before physical recovery");
     physicalDrive.stop();
     const auto recovered = recovery.findChildFiles(juce::File::findFiles, false, "*.img");
     written.reset();

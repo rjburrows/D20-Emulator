@@ -26,6 +26,10 @@ private:
     void choose(bool preset);
     void load();
     void sysexFile(bool save);
+    void saveCapture(const juce::File&);
+    void refreshConfig(const FloppyManager::View&);
+    void refreshSysex();
+    void refreshFloppyPage(const FloppyManager::View&);
     void floppyFile(unsigned operation);
     std::array<juce::TextButton*,10> floppyControls();
     void showFloppyContextMenu(juce::Point<int> screenPosition);

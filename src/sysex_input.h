@@ -56,6 +56,10 @@ public:
     void setSafePacing(bool enabled){state.safePacing=enabled;}
     void complete(){state.inFlight=false;}
     bool active()const{return state.inFlight||state.partialBytes!=0||!frames.empty();}
+    // A stopped queue remains inspectable, but cannot drive the idle clock.
+    bool needsService(bool filePending) const {
+        return state.inFlight || (!state.stopped && (filePending || active()));
+    }
     bool stopped()const{return state.stopped;}
     View view()const{auto result=state;result.queuedMilliseconds=(state.queuedBytes*8+24)/25+(state.safePacing?120*queuedDt1:0);return result;}
     void fail(const std::string& reason){if(!state.stopped)state.error=reason+". Input stopped; reset input and replay the complete transfer.";state.stopped=true;}

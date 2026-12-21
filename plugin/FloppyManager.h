@@ -38,9 +38,13 @@ private:
     enum class Action {Probe,Create,Insert,Eject,Refresh,Save,SaveAs,Export,Put,SelectDrive,CapturePhysical,WritePhysical,SaveRecovery};
     struct Job {Action action;juce::File file;std::optional<d20::FloppyState> media;bool protect=false;int drive=-1;unsigned panelColumn=0;};
     bool enqueue(Job, bool finishingImport = false);
+    bool enqueueLocked(Job, bool finishingImport);
+    void writePhysical(const juce::File&, const d20::FloppyState&);
+    void exportRecovery(const juce::File&);
     static bool writesMedia(Action);
     juce::String preserveRecovery(const std::vector<d20::Byte>&);
     void work();
+    juce::String virtualOperation(const juce::File&, const Job&);
     void mount(const d20::FloppyState&, const d20::FloppyState* expected = nullptr);
     void ejectMounted();
     std::shared_ptr<const std::vector<d20::Byte>> capturePhysical(const juce::File&, int, juce::String* captureName = nullptr);
@@ -58,6 +62,7 @@ private:
     const juce::File shutdownRecoveryFolder;
     mutable std::mutex mutex;std::condition_variable wake;std::deque<Job> jobs;
     View current;
+    bool physicalWriteReserved = false; // protected by mutex until completion
     std::shared_ptr<const std::vector<d20::Byte>> recoveryImage;
     std::atomic<bool> quitting{false};
     std::thread worker;

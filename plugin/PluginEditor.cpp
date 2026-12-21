@@ -275,7 +275,12 @@ juce::String D20Editor::audioDiagnostics(const d20::HostSession::View& view) con
         + juce::String(view.streamUnderrunFrames) + " underrun frames | "
         + juce::String(view.streamDroppedBlocks) + " dropped blocks | "
         + juce::String(view.streamRecoveries) + " recoveries"
-        + "\nMIDI rejects: invalid " + juce::String(rejects.invalid.load())
+        + "\nRender p95/p99 (us): " + juce::String(view.timings.p95Micros) + "/" + juce::String(view.timings.p99Micros)
+        + " | Peak callback jitter (us): " + juce::String(view.timings.peakCallbackJitter)
+        + " | Over budget: " + juce::String(view.timings.lateBlocks)
+        + (view.timings.workerStalled ? " | Audio worker stalled. Restart audio." : "")
+        + "\nRecovered MIDI releases (instance): " + juce::String(view.recoveredReleases)
+        + "\nMIDI rejects (instance): invalid " + juce::String(rejects.invalid.load())
         + ", capacity " + juce::String(rejects.capacity.load())
         + ", unavailable " + juce::String(rejects.unavailable.load())
         + ", output " + juce::String(rejects.output.load())
@@ -304,13 +309,37 @@ void D20Editor::sysexFile(bool save) {
     launchPicker(save?(juce::FileBrowserComponent::saveMode|juce::FileBrowserComponent::canSelectFiles|juce::FileBrowserComponent::warnAboutOverwriting)
         :(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles),[safe,save](const juce::File& file){
         if(!safe)return;
-        if(save){const auto bytes=safe->d20Processor.session.capturedSysex();safe->loadError=bytes.empty()?"No SysEx captured yet":file.withFileExtension("syx").replaceWithData(bytes.data(),bytes.size())?"SysEx capture saved":"Could not save SysEx";}
+        if (save) safe->saveCapture(file.withFileExtension("syx"));
         else {
             const bool started=safe->d20Processor.importSysexFile(file);
             safe->loadError=started?juce::String{}:"Another file operation is in progress";
         }
     });
 }
+void D20Editor::saveCapture(const juce::File& file) {
+    auto snapshot = d20Processor.session.captureSnapshot();
+    if (snapshot.bytes.empty()) {
+        loadError = "No SysEx captured yet";
+        return;
+    }
+    // Confirm and save the same immutable prefix even if capture is cleared.
+    const juce::Component::SafePointer<D20Editor> safe(this);
+    auto write = [safe, file, bytes = std::move(snapshot.bytes), partial = snapshot.incomplete](int confirmed) {
+        if (!safe || !confirmed) return;
+        if (!file.replaceWithData(bytes.data(), bytes.size()))
+            safe->loadError = "Could not save SysEx";
+        else
+            safe->loadError = partial ? "Incomplete SysEx capture saved" : "SysEx capture saved";
+    };
+    if (!snapshot.incomplete) {
+        write(1);
+        return;
+    }
+    juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::WarningIcon,
+        "Incomplete SysEx capture", "The 1 MiB buffer filled. Only complete messages received before overflow can be saved. Save this partial capture?",
+        "Save Partial Capture", "Cancel", settings.get(), juce::ModalCallbackFunction::create(std::move(write)));
+}
+
 std::array<juce::TextButton*,10> D20Editor::floppyControls() {
     return {&createFloppy, &insertFloppy, &ejectFloppy, &saveFloppy, &openRecovery, &locateFlux,
             &refreshFloppy, &getFloppyFiles, &putFloppyFile, &showFloppyFiles};
@@ -464,64 +493,13 @@ void D20Editor::refreshEditor() {
     updateFloppyControls(floppy, media);
     if (!settings->isVisible() || settings->selectedPage()!=0) defaultsVisible=false;
     if(!settings->isVisible())return;
-    switch(settings->selectedPage()){
-    case 0: {
-        if (!defaultsVisible) refreshDefaults();
-        const bool available=!confirming && !current.busy && !pickerActive;
-        const bool ready=available && current.loaded && d20Processor.defaultReady(current)
-                         && !floppy.busy && !current.machine.floppyBusy && !current.physicalFloppyWrite;
-        startupMode.setEnabled(available && defaultState.valid);
-        saveDefault.setEnabled(ready);
-        restoreDefault.setEnabled(ready && defaultState.valid);
-        clearDefault.setEnabled(available && defaultState.exists);
-        standaloneMode.setEnabled(available);
-        for (auto* button : {&boot, &warm}) button->setEnabled(current.loaded && !current.busy);
-        firmware.setEnabled(!current.busy&&!anyPickerActive.load()); presets.setEnabled(!current.busy&&!anyPickerActive.load());
-        cancelRom.setEnabled(current.romLoading);
-        configPaths.setText("Firmware ROM folder: "+firmwareFolder.getFullPathName()+"\nPresets/Reverb ROM folder: "+presetFolder.getFullPathName(),juce::dontSendNotification);
-        configPaths.setTooltip(configPaths.getText());
-        diagnostics.setText(juce::String("Build ")+JucePlugin_VersionString+"   MIDI: "+juce::String(current.machine.midiRxReads)+"   Lost blocks: "+juce::String(current.droppedBlocks)+"   Underrun frames: "+juce::String(current.underrunFrames)+"\nRejected MIDI: "+juce::String(d20Processor.rejectedMidiCount())+"   Wire rejects: "+juce::String(current.droppedMidi)+"   MIDI output errors: "+juce::String(current.midiOutputErrors),juce::dontSendNotification);
-        diagnostics.setTooltip(diagnostics.getText()+"\n"+audioDiagnostics(current));
-        if (current.restoringState || current.romLoading)
-            settings->setMessage(status.getText() + " Cancel stops waiting for ROM files.");
-        else
-            settings->setMessage(current.romDefaultsMessage.empty() || !current.romLoadError.empty()
-                ? status.getText() : juce::String(current.romDefaultsMessage));
-        break;
-    }
-    case 1: {
-        const auto sysexFile = d20Processor.tools->sysexFileView();
-        importSysex.setEnabled(current.loaded&&!current.busy&&!sysexFile.busy);clearCapture.setEnabled(current.loaded);exportSysex.setEnabled(current.capturedSysexBytes>0);
-        captureStatus.setText("Captured: "+juce::String(current.capturedSysexBytes)+" bytes    Queued imports: "+juce::String(current.queuedSysexFiles),juce::dontSendNotification);
-        const auto& incoming=current.sysexInput;
-        sysexInputStatus.setText(juce::String(incoming.stopped?"INPUT STOPPED | ":incoming.inFlight?"Receiving | ":"Input | ")+"Queued: "+juce::String(incoming.queuedFrames)+" / "+juce::String(incoming.queuedBytes)+" bytes (~"+juce::String(incoming.queuedMilliseconds)+" ms) | UART packets: "+juce::String(incoming.sent)+" | Rejected: "+juce::String(incoming.rejected),juce::dontSendNotification);
-        sysexInputStatus.setTooltip((incoming.stopped?juce::String(incoming.error):"UART delivery does not confirm firmware acceptance.")+"\nPartial frame: "+juce::String(incoming.partialBytes)+" bytes. Queue peak: "+juce::String(incoming.highWaterBytes)+" bytes.\nChecksum errors: "+juce::String(incoming.checksumErrors)+" | Framing errors: "+juce::String(incoming.framingErrors)+" | Queue overflows: "+juce::String(incoming.overflowErrors)+" | Receiver errors: "+juce::String(incoming.firmwareErrors)+"\nLast Roland header (hex): device="+juce::String::toHexString(int(incoming.lastDevice))+" model="+juce::String::toHexString(int(incoming.lastModel))+" command="+juce::String::toHexString(int(incoming.lastCommand))+" (80 = unavailable). Match device ID to the D-20 MIDI Exclu Unit# setting.");
-        resetSysexInput.setEnabled(sysexFile.busy||incoming.stopped||incoming.queuedFrames||incoming.partialBytes||incoming.inFlight);
-        settings->setMessage(current.directInterrupted ? "Output stopped. Select None and reselect the output port, then resend the complete dump." : loadError.isNotEmpty()?loadError:incoming.stopped?juce::String(incoming.error):sysexFile.status.isNotEmpty()?sysexFile.status:"For bulk receive, select the matching original DATA TRANSFER Load mode and confirm memory protection before sending.");
-        break;
-    }
-    default:
-        fluxStatus.setText(floppy.ready ? floppy.executable : "Native File Operations Disabled",
-            juce::dontSendNotification);
-        fluxStatus.setTooltip(floppy.ready ? fluxStatus.getText()
-            : "Select a compatible FluxEngine CLI to enable native file operations. " + floppy.status);
-        floppyDetails.setText(floppyStatus.getText(), juce::dontSendNotification);
-        floppyDetails.setTooltip(floppyDetails.getText());
-        juce::String message;
-        if (!current.floppyError.empty()) message = juce::String(current.floppyError);
-        else if (floppy.saveError.isNotEmpty()) message = floppy.saveError;
-        else if (current.machine.floppyBusy) message = "Floppy active";
-        else if (floppy.completed || floppy.floppyActive || floppy.recoveryPending) message = floppy.status;
-        if (floppy.recoveryPending && floppy.recoveryFilename.isNotEmpty()
-            && !message.contains(floppy.recoveryFilename))
-            message += (message.isEmpty() ? juce::String{} : juce::String("\n"))
-                + "Recovery image saved: " + floppy.recoveryFilename;
-        else if (floppy.recoveryPending && message.isEmpty())
-            message = "Save the recovery image before retrying.";
-        settings->setMessage(message);
-        break;
+    switch (settings->selectedPage()) {
+        case 0: refreshConfig(floppy); break;
+        case 1: refreshSysex(); break;
+        default: refreshFloppyPage(floppy); break;
     }
 }
+
 void D20Editor::paint(juce::Graphics& g) {
     g.fillAll(juce::Colour(0xff11171c));
     g.addTransform(juce::AffineTransform::scale(float(d20Processor.editorZoom)/100.0f));

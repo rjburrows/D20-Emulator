@@ -50,6 +50,10 @@ public:
     IncomingNotes::Keys consumeIncomingNotes() noexcept { return incomingNotes.consume(); }
 private:
     friend struct D20MidiInputTest;
+    // Only DAW serialization uses this lock. Never acquired by audio or emulation.
+    std::mutex stateCacheMutex;
+    std::weak_ptr<const d20::SessionState> encodedSnapshot;
+    juce::MemoryBlock encodedState;
     void selectSysexSource(const juce::String&);
     void timerCallback() override;
     bool watchesProject() const noexcept {
@@ -61,6 +65,7 @@ private:
     void submitBlock(unsigned rejected);
     void deliverMidi(juce::MidiBuffer&, unsigned samples);
     d20::MidiMessage outgoing;
+    d20::MidiReleases outputRecovery;
     IncomingNotes incomingNotes;
     d20::AudioBlock block;
     juce::MidiBuffer midiOutputReserve;

@@ -219,3 +219,10 @@ metadata. Malformed indexes are reported without applying them. CLI output
 is drained during execution, capped at 1 MiB and watched for the existing
 5/10-second deadlines. A rejected automatic-save queue request reports an
 error; the private project snapshot remains available for Save Floppy As.
+
+## Pending physical writes
+
+Only one physical write can be outstanding per instance. If a write fails
+and a recovery image is pending, use **Save Recovery Image** before another
+write. A failed export leaves the original image available for another attempt.
+Verify the physical disk separately before relying on its contents.

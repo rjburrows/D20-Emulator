@@ -1,4 +1,5 @@
 #include "sysex_imports.h"
+#include "battery_snapshots.h"
 #include "physical_write.h"
 #include "host_session.h"
 #include "panel_leds.h"
@@ -402,16 +403,24 @@ void HostSession::sysexSourceChanged(bool exclusive) {
     if (sysexInput.active()) sysexInput.fail("MIDI input port changed during a SysEx transfer");
 }
 void HostSession::setSysexOutput(DirectSysexOutput::Sink sink) { directSysex.setSink(std::move(sink)); }
-std::vector<Byte> HostSession::capturedSysex() const {std::lock_guard<std::mutex> lock(midiMutex);return sysexCapture;}
-void HostSession::clearSysexCapture(){std::lock_guard<std::mutex> lock(midiMutex);sysexCapture.clear();}
-bool HostSession::readMidi(MidiMessage& result,std::uint64_t gen,std::uint64_t streamId,std::uint64_t end,unsigned latency,unsigned& byteBudget) noexcept {
+void HostSession::clearSysexCapture() { sysexCapture.clear(); }
+bool HostSession::readMidi(MidiMessage& result,std::uint64_t gen,std::uint64_t streamId,std::uint64_t end,unsigned latency,unsigned& byteBudget, MidiReleases* recovery) noexcept {
     if(midiReadGeneration!=gen||midiReadStream!=streamId){midiReader=MidiStream{};midiReadGeneration=gen;midiReadStream=streamId;}
     const auto epoch=MidiWireEvent::epoch(gen,streamId);
     while(byteBudget){
-        if(!midiReadingValid){if(!midiOutput->pop(midiReading))return false;midiReadingValid=true;}
+        if (!midiReadingValid) {
+            if (!midiOutput->pop(midiReading)) return false;
+            midiReadingValid=true;
+        }
         if(!(gen&1)||!midiReading.belongsTo(epoch)){--byteBudget;midiReadingValid=false;continue;}
         if(midiReading.sampleStart+latency>=end)return false;
         --byteBudget;
+        if (midiReading.afterLoss()) {
+            midiReadingValid=false;
+            midiReader=MidiStream{};
+            if (recovery) recovery->panic=recovery->pedals=0xffff;
+            continue;
+        }
         bool complete=false;
         midiReader.byte(midiReading.byte(),[&](const MidiMessage& message){result.size=message.size;std::copy_n(message.data.begin(),message.size,result.data.begin());result.generation=gen;result.stream=streamId;result.sampleStart=midiReading.sampleStart+latency;complete=true;});
         midiReadingValid=false;if(complete)return true;
@@ -430,11 +439,16 @@ HostSession::View HostSession::view() const {
     result.directInterrupted = directSysex.isInterrupted();
     result.directSysexErrors=directSysex.errorCount();
     result.midiOutputErrors+=result.directSysexErrors;
+    const auto last=workerProgress.load(std::memory_order_relaxed);
+    result.timings.workerStalled=streamRunning && last && !audioQueue->empty()
+        && monotonicMicros()>last+500000;
     result.underrunFrames=missingFrames.load(std::memory_order_relaxed);
     result.streamUnderrunFrames=result.underrunFrames-streamUnderrunBase;
     result.streamDroppedBlocks=result.droppedBlocks-streamDropBase;
     result.streamRecoveries=result.transportRecoveries-streamRecoveryBase;
-    {std::lock_guard<std::mutex> captureLock(midiMutex);result.capturedSysexBytes=unsigned(sysexCapture.size());}
+    const auto capture = sysexCapture.status();
+    result.capturedSysexBytes = capture & ~SysexCapture::overflow;
+    result.captureIncomplete = (capture & SysexCapture::overflow) != 0;
     if (!result.busy && transportFault.load(std::memory_order_acquire) != TransportFault::None) {
         result.status = "Audio queue recovering; sound RAM retained";
         result.audioStatus = AudioStatus::Unavailable;
@@ -469,6 +483,8 @@ std::uint64_t HostSession::startStream(bool running) {
     streamUnderrunBase=missingFrames.load(std::memory_order_relaxed);
     streamDropBase=droppedAudio.load(std::memory_order_relaxed);
     streamRecoveryBase=published.transportRecoveries;
+    published.timings={};
+    workerProgress.store(0);
     published.streamBlocks=0;
     published.peakAudioQueue=published.peakWaitMicros=published.peakRenderMicros=0;
     published.peakRenderedQueue=published.peakMidiQueue=0;
@@ -484,10 +500,9 @@ bool HostSession::enqueueAudio(const AudioBlock& block) noexcept {
         droppedAudio.fetch_add(1,std::memory_order_relaxed);return false;
     }
     const bool invalid = !block.validLayout();
-    if (invalid || !audioQueue->pushWith([&](AudioBlock& slot){
-        slot.copyUsedFrom(block);
-        slot.queuedMicros=monotonicMicros();
-    })) {
+    const auto now=monotonicMicros();
+    if (audioQueue->empty()) workerProgress.store(now,std::memory_order_relaxed);
+    if (invalid || !audioQueue->push(block, now)) {
         droppedAudio.fetch_add(1,std::memory_order_relaxed);
         transportFault.store(invalid ? TransportFault::InvalidBlock : TransportFault::InputFull, std::memory_order_release);
         generation.fetch_and(~std::uint64_t(1),std::memory_order_release);
@@ -633,9 +648,11 @@ struct RenderTimeline {
     bool rendering=false;
     RenderedAudio packet;
     unsigned fillFrames=0, peakRendered=0, peakMidi=0;
+    AudioTimings timings;
     unsigned renderWindowFrames=0, renderWindowPeak=0, previousRenderPeak=0;
 
     void anchor(const AudioBlock& block, std::uint64_t ticks) noexcept {
+        timings={};
         audioOrigin=lastEnd=block.start;
         machineOrigin=ticks;
         sampleOrigin=block.sampleStart;
@@ -648,6 +665,8 @@ struct RenderTimeline {
 
     void recordBlock(HostSession::View& view, const AudioBlock& block,
                      unsigned renderMicros, unsigned waitMicros, unsigned queueDepth) noexcept {
+        timings.record(view.timings,renderMicros,waitMicros,block.queuedMicros,
+                       block.samples,block.sampleRate,block.realtime);
         ++view.streamBlocks;
         view.peakWaitMicros=std::max(view.peakWaitMicros,waitMicros);
         view.peakAudioQueue=std::max({view.peakAudioQueue,queueDepth,1u});
@@ -669,6 +688,7 @@ void HostSession::work() {
     std::unique_ptr<Machine> machine;
     RenderTimeline transport;
     SessionState active;
+    BatterySnapshots snapshots;
     std::uint64_t publishedBatteryRevision=0, publishedSoundRevision=0;
     bool savedStateChanged=false;
     std::unique_ptr<SoundRenderer> renderer;
@@ -705,6 +725,17 @@ void HostSession::work() {
         if (writer && media.externalLinked && !media.writeProtected) writer(media);
     };
     MidiStream midiParser;unsigned midiOutputErrors=0;
+    MidiReleases releases;
+    std::uint64_t recoveredReleases = 0;
+    const auto retryReleases = [&] {
+        if (!machine || !releases.pending()) return;
+        releases.drain([&](Byte status, Byte key) {
+            const Byte message[] = {status, key, 0};
+            if (!machine->queueMidi(machine->ticks(), message, 3)) return false;
+            ++recoveredReleases;
+            return true;
+        });
+    };
     SysexImports imports;
     bool transferActive = false; // Worker-owned, sampled under the command lock.
     const auto feedImport = [&] {
@@ -768,12 +799,46 @@ void HostSession::work() {
         while(machine->ticks()<target) {
             const auto before=machine->ticks();
             const auto end=std::min(target,before+firmwareSlice);
-            feedImport();machine->runUntil(end);
+            retryReleases();
+            feedImport();
+            machine->runUntil(end);
             const auto& fault=machine->faultMessage();
             if(!fault.empty()||machine->ticks()<=before)throw std::runtime_error(fault.empty()?"Audio CPU stopped":fault);
             const auto delta=end-transport.machineOrigin;
             renderFrames(framesForTicks(delta,transport.rate));
         }
+    };
+    // Descriptor bounds and ordering were checked before publication.
+    const auto deliverHostMidi = [&](const AudioBlock& block) {
+        unsigned lost = 0;
+        retryReleases();
+        for (unsigned i = 0; i < block.count; ++i) {
+            const auto& event = block.events[i];
+            const auto target = transport.machineOrigin + event.tick - transport.audioOrigin;
+            advanceAudio(target);
+            const auto* bytes = event.size > 3 ? block.bytes.data()+event.offset : event.data.data();
+            if (bytes[0] == 0xf0) {
+                std::lock_guard<std::mutex> lock(mutex);
+                if (directOnly(block.sysexRoute) || block.sysexRoute != sysexRoute()) continue;
+                if (sysexInput.active() || pendingImportCount || sysexFileInFlight) {
+                    sysexInput.reject("Host SysEx overlaps a selected-port/file transfer; use one source at a time");
+                    ++lost;
+                    continue;
+                }
+                if (sysexInput.stopped()) {
+                    ++lost;
+                    continue;
+                }
+            }
+            if (machine->queueMidi(target, bytes, event.size)) continue;
+            releases.remember(bytes, event.size);
+            ++lost;
+            if (bytes[0] == 0xf0) {
+                std::lock_guard<std::mutex> lock(mutex);
+                sysexInput.reject("Host SysEx exceeded the MIDI wire queue");
+            }
+        }
+        return lost;
     };
     const auto attachRenderer = [&] {
         if(!machine) return;
@@ -782,8 +847,8 @@ void HostSession::work() {
             if(transport.rendering){const auto delta=tick>transport.machineOrigin?tick-transport.machineOrigin:0;
                 const auto sample=transport.sampleOrigin+framesForTicks(delta,transport.rate);
                 unsigned depth=0;
-                if(!midiOutput->push({sample,MidiWireEvent::epoch(transport.generation,transport.stream)|byte},&depth))
-                    ++midiOutputErrors;
+                const auto epoch=MidiWireEvent::epoch(transport.generation,transport.stream);
+                if (!midiOutput->push({sample,epoch|byte},&depth)) ++midiOutputErrors;
                 transport.peakMidi=std::max(transport.peakMidi,depth);
             }
             midiParser.byte(byte,[&](const MidiMessage& message){
@@ -791,10 +856,7 @@ void HostSession::work() {
                     if(message.size>=6&&message.data[1]==0x41&&message.data[3]==0x16&&(message.data[4]==0x4e||message.data[4]==0x4f)){
                         std::lock_guard<std::mutex> lock(mutex);sysexInput.firmwareError("D-20 returned a SysEx ERR/RJC reply");
                     }
-                    {std::lock_guard<std::mutex> lock(midiMutex);
-                        if(sysexCapture.size()+message.size<=maxSysexFileBytes)sysexCapture.insert(sysexCapture.end(),message.data.begin(),message.data.begin()+message.size);
-                        else ++midiOutputErrors;
-                    }
+                    sysexCapture.append(message.data.data(), message.size);
                     directSysex.enqueue(message);
                 }
             });
@@ -876,6 +938,7 @@ void HostSession::work() {
         if (pendingKeyboardCount)
             pendingKeyboardCount=(machine?machine->queuedKeyboardKeys():0)+unsigned(std::count_if(commands.begin(),commands.end(),[](const auto& c){return c.action==Action::KeyboardKey;}));
         published.droppedMidi += lostMidi;
+        published.recoveredReleases = recoveredReleases;
         if (control && command.action == Action::Restore) {
             if (pendingRestore == command.saved) pendingRestore.reset();
             published.previousStateTime.reset();
@@ -921,8 +984,8 @@ void HostSession::work() {
             if (lamp && lamp != previousTransportLamp)
                 transportClockUntil = machine->ticks() + transportLampTimeout;
             previousTransportLamp = lamp;
-            idleClock = !inputDeadlines.empty() || machine->ticks() < panelSettleUntil
-                || sysexInput.active() || sysexFileInFlight || !imports.empty()
+            idleClock = releases.pending() || !inputDeadlines.empty() || machine->ticks() < panelSettleUntil
+                || sysexInput.needsService(!imports.empty()) || sysexFileInFlight
                 || machine->queuedMidiBytes() != 0 || nextMachine.floppyBusy
                 || lamp == 2 || machine->ticks() < transportClockUntil || physicalWrite.pending();
         }
@@ -938,6 +1001,7 @@ void HostSession::work() {
             published.transportTicks = audio.end - transport.audioOrigin;
             if (audio.stream != stream.load(std::memory_order_relaxed)) return;
             published.audioScheduling=audioScheduling;
+            workerProgress.store(monotonicMicros(),std::memory_order_relaxed);
             transport.recordBlock(published,audio,renderMicros,waitMicros,queueDepth);
             if(!failed) processedTicket = audio.ticket;
         }
@@ -1001,7 +1065,7 @@ void HostSession::work() {
                 imports.clear(pendingImportCount);
                 sysexResetPending = false;
             }
-            transferActive = sysexInput.active() || sysexFileInFlight || !imports.empty();
+            transferActive = sysexInput.needsService(!imports.empty()) || sysexFileInFlight;
             if (sysexWake.load(std::memory_order_relaxed)) {
                 sysexWake.store(false, std::memory_order_relaxed);
                 if (transferActive) idleClock = true;
@@ -1017,7 +1081,7 @@ void HostSession::work() {
             if (runControl) {
                 command = std::move(commands.front()); commands.pop_front(); published.busy = !panelInput(command.action); control = true;
             } else {
-                if (!audioQueue->popWith([&](const AudioBlock& slot){audio.copyUsedFrom(slot);})) {
+                if (!audioQueue->pop(audio)) {
                     if(firmwareTimerDue && idleClock && machine && !audioIsActive() && machine->faultMessage().empty())idleTick=true;
                     else continue;
                 }
@@ -1069,6 +1133,7 @@ void HostSession::work() {
         try {
             if(control && !panelInput(command.action)) {
                 physicalWrite.cancel();
+                releases = {};
                 cancelledInputs = unsigned(inputDeadlines.size());
                 inputDeadlines.clear();
                 idleClock = false;
@@ -1079,7 +1144,7 @@ void HostSession::work() {
                 imports.clear(pendingImportCount);
             }
             if(idleTick) {
-                pauseForIdle();feedImport();machine->runUntil(machine->ticks()+240'000);
+                pauseForIdle();retryReleases();feedImport();machine->runUntil(machine->ticks()+240'000);
             } else if(control && panelInput(command.action)) {
                 if(!machine)throw std::runtime_error("Load ROMs before panel input");
                 idleClock=true;
@@ -1158,8 +1223,10 @@ void HostSession::work() {
                         renderer->masterVolume(active.masterVolume);
                         // Ask the original firmware to release notes left by a stopped stream.
                         for(unsigned ch=0;restart && ch<16;++ch) {
+                            const Byte pedal[]={Byte(0xB0|ch),64,0};
+                            if (!machine->queueMidi(transport.machineOrigin,pedal,3)) releases.remember(pedal,3);
                             const Byte panic[]={Byte(0xB0|ch),123,0};
-                            if(!machine->queueMidi(transport.machineOrigin,panic,3)) throw std::runtime_error("MIDI cleanup queue overflow");
+                            if (!machine->queueMidi(transport.machineOrigin,panic,3)) releases.remember(panic,3);
                         }
                     }
                     transport.rendering=bool(renderer);
@@ -1167,29 +1234,11 @@ void HostSession::work() {
                     throw std::runtime_error("Audio timeline gap; re-anchoring playback");
                 }
                 if (audio.start < transport.lastEnd) throw std::runtime_error("Host audio timeline moved backwards");
-                auto previous = audio.start;
-                for (unsigned i = 0; i < audio.count; ++i) {
-                    const auto& event = audio.events[i];
-                    if (!event.size || event.size > maxMidiMessageBytes || event.tick < previous || event.tick >= audio.end)
-                        throw std::runtime_error("Invalid host MIDI event timing/size");
-                    previous = event.tick;
-                }
-                for (unsigned i = 0; i < audio.count; ++i) {
-                    const auto& event = audio.events[i];
-                    const auto target = transport.machineOrigin + event.tick - transport.audioOrigin;
-                    advanceAudio(target);
-                    const auto* bytes=event.size>3?audio.bytes.data()+event.offset:event.data.data();
-                    if(bytes[0]==0xf0){
-                        std::lock_guard<std::mutex> lock(mutex);
-                        if (directOnly(audio.sysexRoute) || audio.sysexRoute != sysexRoute()) continue;
-                        if(sysexInput.active()||pendingImportCount||sysexFileInFlight){sysexInput.reject("Host SysEx overlaps a selected-port/file transfer; use one source at a time");++lostMidi;continue;}
-                        if(sysexInput.stopped()){++lostMidi;continue;}
-                    }
-                    if (!machine->queueMidi(target,bytes,event.size)){
-                        ++lostMidi;if(bytes[0]==0xf0){std::lock_guard<std::mutex> lock(mutex);sysexInput.reject("Host SysEx exceeded the MIDI wire queue");}
-                    }
-                }
-                advanceAudio(transport.machineOrigin + audio.end - transport.audioOrigin); transport.lastEnd = audio.end;
+                lostMidi = deliverHostMidi(audio);
+                advanceAudio(transport.machineOrigin + audio.end - transport.audioOrigin);
+                transport.lastEnd = audio.end;
+                if (audio.releases.pending()) releases.merge(audio.releases);
+                retryReleases();
                 renderFrames(audio.sampleStart+audio.samples-transport.sampleOrigin);
                 flushOutput();transport.inputSampleEnd=audio.sampleStart+audio.samples;
             } else {
@@ -1212,7 +1261,7 @@ void HostSession::work() {
                      command.action==Action::Defaults) && active.edits)
                     machine->restoreSoundEdits(*active.edits);
                 active.edits = std::make_shared<const SoundEdits>(machine->soundEdits());
-                active.battery = std::make_shared<const BatteryRam>(machine->batteryRam());
+                active.battery = snapshots.publish(machine->batteryView());
                 publishedBatteryRevision=machine->batteryRevision();
                 publishedSoundRevision=machine->soundRevision();
                 savedStateChanged=true;
@@ -1231,7 +1280,7 @@ void HostSession::work() {
                 }
                 if(publishedBatteryRevision!=machine->batteryRevision()) {
                     publishedBatteryRevision=machine->batteryRevision();
-                    active.battery = std::make_shared<const BatteryRam>(machine->batteryRam());
+                    active.battery = snapshots.publish(machine->batteryView());
                     savedStateChanged=true;
                 }
                 if (status.empty()) status = renderer ? rendererStatus(audioIsActive()) : "Panel input ready";

@@ -14,16 +14,35 @@ struct MidiMessage {
 struct MidiWireEvent {
     std::uint64_t sampleStart=0;
     std::uint64_t epochAndByte=0;
+    // A gap invalidates running status and any partially assembled SysEx.
+    static constexpr std::uint64_t gap=std::uint64_t(1)<<63;
+    bool afterLoss() const noexcept { return (epochAndByte & gap)!=0; }
 
     static std::uint64_t epoch(std::uint64_t generation,std::uint64_t stream) noexcept {
         // Both counters advance independently. Ignore generation's readiness bit.
-        return ((generation & ~std::uint64_t(1))+stream)<<8;
+        return ((generation & ~std::uint64_t(1))+stream)<<8 & ~gap;
     }
     bool belongsTo(std::uint64_t expected) const noexcept {
-        return (epochAndByte & ~std::uint64_t(255))==expected;
+        return (epochAndByte & ~(gap|std::uint64_t(255)))==expected;
     }
     std::uint8_t byte() const noexcept {return static_cast<std::uint8_t>(epochAndByte);}
 };
+// Reserve one extra slot for an ordered discontinuity, even when the
+// lost byte was the final release.
+template<unsigned Capacity> class MidiWireQueue {
+    SpscRing<MidiWireEvent,Capacity+2> queue;
+public:
+    bool push(MidiWireEvent event,unsigned* depth=nullptr) noexcept {
+        if (queue.pending()>=Capacity) {
+            event.epochAndByte |= MidiWireEvent::gap;
+            queue.push(event,depth);
+            return false;
+        }
+        return queue.push(event,depth);
+    }
+    bool pop(MidiWireEvent& event) noexcept { return queue.pop(event); }
+};
+
 class MidiStream {
     MidiMessage message;
     std::uint8_t running=0;

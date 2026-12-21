@@ -1,3 +1,6 @@
+#include "battery_snapshots.h"
+#include "audio_diagnostics.h"
+#include "midi_stream.h"
 #include "sample_clock.h"
 #include "audio_transport.h"
 #include <iostream>
@@ -86,7 +89,73 @@ void physicalWriteDeadline() {
     check(write.failure("Disk Protect",2) && !write.completed("Complete",3), "protected write committed");
 }
 
+void inputQueue() {
+    auto queue = std::make_unique<d20::AudioInputQueue>();
+    d20::AudioBlock block, result;
+    for (unsigned pass=0; pass<3; ++pass) {
+        for (unsigned i=0; i<64; ++i) {
+            block.byteCount = pass==1 ? 8192u : i*127;
+            std::fill_n(block.bytes.begin(),block.byteCount,std::uint8_t(i));
+            check(queue->push(block,i),"valid payload rejected");
+        }
+        check(!queue->push(block,65),"full input queue accepted another block");
+        for (unsigned i=0; i<64; ++i) {
+            check(queue->pop(result) && result.queuedMicros==i,"descriptor ordering");
+            check(result.byteCount==(pass==1 ? 8192u : i*127)
+                  && std::all_of(result.bytes.begin(),result.bytes.begin()+result.byteCount,
+                                 [i](auto value){return value==i;}),"pool wrap or stale bytes");
+        }
+    }
+    block.end=20; block.count=2;
+    block.events[0].size=block.events[1].size=3;
+    block.events[0].tick=10; block.events[1].tick=9;
+    check(!block.validLayout(),"unordered events admitted");
+    d20::MidiReleases releases;
+    const std::uint8_t off[]{0x93,65,0}, hold[]{0xb3,64,127}, lift[]{0xb3,64,0};
+    check(releases.remember(off,3) && !releases.remember(hold,3),"sustain corrupted by note release");
+    releases.drain([](auto,auto){return false;});
+    check(releases.pending() && releases.remember(lift,3),"UART backpressure lost release");
+    unsigned n=0;
+    releases.drain([&](unsigned status,unsigned key){
+        check(n++==0 ? status==0x83 && key==65 : status==0xb3 && key==64,"wrong recovery message");
+        return true;
+    });
+    check(n==2 && !releases.pending(),"release retry did not drain");
+}
+
+void release59Checks() {
+    d20::AudioTimings stats;
+    d20::AudioDiagnostics result;
+    for (unsigned i=0;i<256;++i)
+        stats.record(result,i<244 ? 100 : i<254 ? 300 : 1100,0,1+1000*i,48,48000,true);
+    check(result.p95Micros==100 && result.p99Micros==300 && result.lateBlocks==2
+          && !result.peakCallbackJitter,"real-time render distribution");
+    d20::BatterySnapshots pool;
+    d20::BatteryRam ram{};
+    std::vector<std::shared_ptr<const d20::BatteryRam>> held;
+    for (unsigned i=0;i<10;++i) {
+        ram[i*1024]=42;
+        held.push_back(pool.publish(ram));
+        check(*held.back()==ram && (*held.front())[1024]==0,"retained battery changed");
+    }
+    std::weak_ptr<const d20::BatteryRam> old=held.front();
+    held.clear();
+    ram.back()=77;
+    auto updated=pool.publish(ram);
+    check(old.expired() && *updated==ram,"reused battery page leaked state");
+    const auto epoch=d20::MidiWireEvent::epoch(3,7);
+    d20::MidiWireQueue<2> wire;
+    d20::MidiWireEvent event;
+    check(wire.push({0,epoch|0xf0}) && wire.push({0,epoch|0x41})
+          && !wire.push({0,epoch|0xf7}) && !wire.push({0,epoch|0x90}),"wire capacity");
+    check(wire.pop(event) && !event.afterLoss() && wire.pop(event) && !event.afterLoss()
+          && wire.pop(event),"missing terminal loss marker");
+    check(event.afterLoss() && event.belongsTo(epoch) && event.byte()==0xf7,"wire gap marker");
+}
+
 int main() {
+    release59Checks();
+    inputQueue();
     variableBlocks();
     concurrentAudio();
     physicalWriteDeadline();

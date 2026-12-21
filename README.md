@@ -2,7 +2,7 @@
 
 ![D-20 Emulator standalone app with the front panel, LCD and keyboard visible](docs/images/d20-standalone.png)
 
-An independent, firmware-driven Roland D-20 emulator. **Version 0.1.58 is an
+An independent, firmware-driven Roland D-20 emulator. **Version 0.1.59 is an
 experimental test build**, with Standalone and VST3 builds for macOS/Windows and
 an AU build for macOS. The original firmware drives the panel, sound selection,
 MIDI handling and sequencer. The adapter connects it to LA synthesis, optional
@@ -55,10 +55,10 @@ and its Munt-based LA32 renderer with BOSS reverb support.
 
 ## Download installers
 
-[D-20 Emulator 0.1.58 pre-release](https://github.com/rjburrows/D20-Emulator/releases/tag/v0.1.58) · No GitHub account required.
+[D-20 Emulator 0.1.59 pre-release](https://github.com/rjburrows/D20-Emulator/releases/tag/v0.1.59) · No GitHub account required.
 
-- [macOS universal installer (.pkg)](https://github.com/rjburrows/D20-Emulator/releases/download/v0.1.58/D20Emulator-0.1.58-macOS-universal.pkg) for Apple silicon and Intel
-- [Windows x64 installer (.exe)](https://github.com/rjburrows/D20-Emulator/releases/download/v0.1.58/D20Emulator-0.1.58-Windows-x64-Setup.exe)
+- [macOS universal installer (.pkg)](https://github.com/rjburrows/D20-Emulator/releases/download/v0.1.59/D20Emulator-0.1.59-macOS-universal.pkg) for Apple silicon and Intel
+- [Windows x64 installer (.exe)](https://github.com/rjburrows/D20-Emulator/releases/download/v0.1.59/D20Emulator-0.1.59-Windows-x64-Setup.exe)
 
 For manual installation ZIPs and SHA-256 checksums, expand **Assets** on the
 pre-release page. The source archives contain code only. Supply your own ROMs.

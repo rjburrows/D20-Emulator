@@ -72,6 +72,12 @@ void auSysexIsolation() {
             p.processBlock(audio,midi);
             check(p.midiRejections().capacity.load()==2 && p.rejectedMidiCount()==3,
                   "event capacity rejects not classified");
+            midi.clear();
+            for (int i=0;i<128;++i) midi.addEvent(juce::MidiMessage::controllerEvent(5,1,64),0);
+            midi.addEvent(juce::MidiMessage::noteOff(5,61),1);
+            midi.addEvent(juce::MidiMessage::controllerEvent(5,64,0),2);
+            p.processBlock(audio,midi);
+            check(p.session.view().recoveredReleases==2,"overflow lost note-off or pedal-up");
         }
         p.releaseResources();
     }

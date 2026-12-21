@@ -147,3 +147,57 @@ The owned-ROM `--user-default` test additionally checks notification
 coalescing, a panel edit with the editor closed, and retention of a mounted
 floppy when applying a default. Physical CoreMIDI and Logic mouse delivery
 remain separate acceptance checks.
+
+## Multi-instance playback and memory checks
+
+Run the optional stress test with locally owned ROMs. Supply absolute folder paths.
+
+```sh
+D20ShellTest --stress "/path/to/firmware" "/path/to/sound-roms"
+```
+
+The test makes 100 independent copies of an unchanged project state and restores
+each playback instance twice. It renders three seconds of repeated chords per
+pass with 64, 128 and 256 frame blocks. Eight processors run at 44.1 kHz, then
+16 run at 48, 96 and 48 kHz. Each must produce finite, non-silent output with
+no reported firmware faults, dropped blocks, dropped MIDI or underruns.
+
+The final 48 kHz pass makes it easier to compare memory use after a rate change.
+macOS reports resident memory for the whole process, including a source instance.
+The three one-second editor checks service JUCE timers with a visible, hidden
+and closed editor. They do not measure a DAW's window compositor. Compare timings
+on the same machine with the same build settings. On Windows the C runtime
+clock measures elapsed time. Offline rendering can wait for the worker, so
+test real-time track capacity and audio latency separately in the target DAW.
+
+The audio transport test fills all 64 input slots, wraps the shared payload
+pool and checks release retries. Ordinary short MIDI events stay inline.
+The pool reserves 512 KiB per instance and first touches its pages as larger
+messages arrive. The DAW state cache retains one encoded snapshot per instance,
+which can include a mounted floppy. Standalone saves still record a fresh time.
+
+## Endurance and real-time diagnostics
+
+Run the extended test separately with local ROMs.
+
+```sh
+D20ShellTest --endurance "/path/to/firmware" "/path/to/sound-roms"
+```
+
+The test restores and destroys 100 independent processors, then simulates device
+restarts at 44.1, 48, 96 and 48 kHz with buffers of 64 through 1024 frames.
+It schedules 300 callbacks per configuration and reports underruns and recoveries.
+Scheduling depends on the OS and test load. This does not exercise a physical
+driver. The final stage renders 30 minutes of simulated playback in one-minute
+passes, alternating paced and unpaced synthetic SysEx transfers and saving
+project state after each pass.
+
+In **Config**, copy diagnostics after reproducing an audio problem. Render p95
+and p99 are upper bounds in 50 microsecond bins for the last completed group
+of 256 real-time blocks. Zero means there is no complete group yet. The final
+25,600 microsecond bin includes longer times. Peak callback jitter measures
+the largest deviation in block submission intervals from the preceding block's
+duration. Over-budget counts blocks whose queue wait plus rendering exceeded
+one block duration. Buffering can absorb a late block, so also check underrun
+frames. A stalled worker warning indicates queued work with no recorded
+progress for over 500 ms. Restart audio and retain the diagnostics if it recurs.

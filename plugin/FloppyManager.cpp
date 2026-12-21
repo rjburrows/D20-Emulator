@@ -110,6 +110,7 @@ juce::String FloppyManager::preserveRecovery(const std::vector<d20::Byte>& image
         require(shutdownRecoveryFolder.createDirectory().wasOk(), "Could not create the floppy recovery folder");
         const auto file = shutdownRecoveryFolder.getChildFile("D20-" + juce::Uuid().toString() + ".img");
         writeImage(file, image, false);
+        require(*readImage(file) == image, "Recovery image verification failed");
         std::lock_guard<std::mutex> lock(mutex);
         current.recoveryFolderAvailable = true;
         current.recoveryFilename = file.getFileName();
@@ -120,8 +121,12 @@ juce::String FloppyManager::preserveRecovery(const std::vector<d20::Byte>& image
 }
 FloppyManager::View FloppyManager::view()const{std::lock_guard<std::mutex> lock(mutex);return current;}
 bool FloppyManager::enqueue(Job job, bool finishingImport) {
-    constexpr unsigned maxJobs = 8;
     std::lock_guard<std::mutex> lock(mutex);
+    return enqueueLocked(std::move(job), finishingImport);
+}
+
+bool FloppyManager::enqueueLocked(Job job, bool finishingImport) {
+    constexpr unsigned maxJobs = 8;
     if ((quitting && !finishingImport) || jobs.size() >= maxJobs) return false;
     jobs.push_back(std::move(job));
     current.busy = true;
@@ -162,8 +167,12 @@ bool FloppyManager::putFile(const juce::File& f){return enqueue({Action::Put,f,s
 void FloppyManager::persist(const d20::FloppyState& f){
     if (f.link && f.link->physicalDrive >= 0) {
         require(bool(f.image), "No physical floppy working image to save");
-        if (!enqueue({Action::WritePhysical, {}, f})) {
-            std::lock_guard<std::mutex> lock(mutex);
+        std::lock_guard<std::mutex> lock(mutex);
+        // A later write must never replace an unexported image or its filename.
+        require(!physicalWriteReserved && !current.recoveryPending,
+                "Previous physical write is pending. Save its recovery image before retrying.");
+        physicalWriteReserved = enqueueLocked({Action::WritePhysical, {}, f}, false);
+        if (!physicalWriteReserved) {
             recoveryImage = f.image;
             current.recoveryPending = true;
             current.recoveryFilename.clear();
@@ -236,6 +245,37 @@ std::shared_ptr<const std::vector<d20::Byte>> FloppyManager::capturePhysical(con
     if (captureName) *captureName = image.getFileName();
     return readImage(image);
 }
+void FloppyManager::writePhysical(const juce::File& cli, const d20::FloppyState& media) {
+    try {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            current.recoveryFilename.clear();
+            require(!quitting, "Shutdown began before the physical write");
+            current.status = "Writing physical floppy " + driveName(media.link->physicalDrive) + "…";
+        }
+        commitPhysical(cli, media);
+    } catch (...) {
+        std::lock_guard<std::mutex> lock(mutex);
+        recoveryImage = media.image;
+        current.recoveryPending = true;
+        throw;
+    }
+}
+
+void FloppyManager::exportRecovery(const juce::File& file) {
+    std::shared_ptr<const std::vector<d20::Byte>> image;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        image = recoveryImage;
+    }
+    require(bool(image), "No physical floppy recovery image is available");
+    writeImage(file, *image, false);
+    require(*readImage(file) == *image, "Recovery image verification failed");
+    std::lock_guard<std::mutex> lock(mutex);
+    recoveryImage.reset();
+    current.recoveryPending = false;
+}
+
 void FloppyManager::commitPhysical(const juce::File& cli, const d20::FloppyState& media) {
     const auto drive = media.link->physicalDrive;
     const auto currentCapture = [&] {
@@ -553,6 +593,83 @@ void FloppyManager::refreshImage(const juce::File& cli,const Job& job) {
     }
 }
 
+juce::String FloppyManager::virtualOperation(const juce::File& cli, const Job& job) {
+    const auto& file = job.file;
+    if (job.action == Action::Create) {
+        writeImage(file, blankFloppyImage(), false);
+        return "Floppy created: " + file.getFileName();
+    }
+    if (job.action == Action::Eject) {
+        ejectMounted();
+        return {};
+    }
+    if (job.action == Action::Refresh) {
+        refreshImage(cli, job);
+        return "Floppy refreshed from image and native files";
+    }
+    if (job.action == Action::Insert || job.action == Action::SaveAs) {
+        const bool insert = job.action == Action::Insert;
+        d20::FloppyState linked;
+        if (insert) {
+            require(!session.view().machine.floppyBusy, "Floppy is busy");
+            linked.image = readImage(file);
+            linked.writeProtected = job.protect || !file.hasWriteAccess();
+        } else {
+            require(job.media && job.media->image, "No floppy inserted");
+            linked = *job.media;
+            writeImage(file, *linked.image, false);
+            linked.writeProtected = false;
+        }
+        linked.path = file.getFullPathName().toStdString();
+        linked.externalLinked = true;
+        linked.link = std::make_shared<d20::FloppyLink>(d20::FloppyLink{hash(*linked.image).toStdString()});
+        mount(linked);
+        if (view().ready) {
+            FloppyImageLock lock(file);
+            mirror(cli, file, *linked.image);
+        }
+        return (insert ? "Floppy inserted: " : "Floppy saved as ") + file.getFileName();
+    }
+    require(job.media && job.media->image, "No floppy inserted");
+    const auto& media = *job.media;
+    if (job.action == Action::Save) {
+        FloppyImageLock lock(file);
+        require(media.link && hash(*readImage(file)).toStdString() == media.link->expectedHash,
+                "External floppy changed. Project snapshot retained; use Save Floppy As or Refresh Floppy.");
+        auto writtenHash = hash(*media.image).toStdString();
+        writeImage(file, *media.image, true);
+        media.link->expectedHash = std::move(writtenHash);
+        if (view().ready) mirror(cli, file, *media.image);
+        return "Floppy saved: " + file.getFileName();
+    }
+    require(job.action == Action::Put || job.action == Action::Export, "Unknown virtual floppy operation");
+    require(view().ready, "Locate FluxEngine CLI for native-file operations");
+    require(!session.view().machine.floppyBusy, "Floppy is busy");
+    if (job.action == Action::Put) require(!media.writeProtected, "Floppy is write-protected");
+    juce::TemporaryFile temporary(juce::File::getSpecialLocation(juce::File::tempDirectory)
+                                  .getChildFile(juce::Uuid().toString()+".img"));
+    const auto image = temporary.getFile();
+    require(image.replaceWithData(media.image->data(), media.image->size()), "Could not prepare floppy copy");
+    if (job.action == Action::Export) {
+        exportImage(cli, image, file);
+        return "Native floppy files exported";
+    }
+    const auto extension = file.getFileExtension();
+    require(extension == ".111" || extension == ".222" || extension == ".333" || extension == ".444",
+            "Choose a native .111/.222/.333/.444 file");
+    invoke(cli, {"putfile", "-c", "rolandd20", "-i", image.getFullPathName(),
+                 "-l", file.getFullPathName(), "-p", file.getFileName().toUpperCase()});
+    auto updated = media;
+    updated.image = readImage(image);
+    mount(updated, &media);
+    if (updated.externalLinked) {
+        const juce::File destination(juce::String::fromUTF8(updated.path.c_str()));
+        require(enqueue({Action::Save, destination, updated}, true),
+                "External floppy save could not be queued; project snapshot retained");
+    }
+    return "Native file inserted";
+}
+
 void FloppyManager::work(){
     juce::File cli;
     std::optional<d20::FloppyState> parkedVirtual;
@@ -576,10 +693,10 @@ void FloppyManager::work(){
     for(;;){Job job;{std::unique_lock<std::mutex> lock(mutex);wake.wait(lock,[&]{return quitting||!jobs.empty();});if(jobs.empty()){current.busy=false;current.floppyActive=false;break;}job=jobs.front();jobs.pop_front();current.busy=true;current.floppyActive=job.action!=Action::Probe;}
         juce::String status;
         try{
-            const bool virtualOperation = job.action == Action::Create || job.action == Action::Insert || job.action == Action::Eject
+            const bool requiresVirtualDrive = job.action == Action::Create || job.action == Action::Insert || job.action == Action::Eject
                 || job.action == Action::Refresh || job.action == Action::SaveAs
                 || job.action == Action::Export || job.action == Action::Put;
-            if (virtualOperation)
+            if (requiresVirtualDrive)
                 require(view().physicalDrive < 0, "Select Use Virtual Floppy for image-file operations");
             if(job.action==Action::Probe){cli=resolve(job.file);bool ready=false;
                 if(cli.existsAsFile()){const auto config=invoke(cli,{"format","-c","rolandd20","--show-config"},5000);ready=config.contains("ROLAND")&&config.contains("256")&&config.contains("78");}
@@ -627,69 +744,13 @@ void FloppyManager::work(){
                 status = "Physical floppy captured: " + driveName(job.drive);
             } else if (job.action == Action::WritePhysical) {
                 const auto& media = *job.media;
-                try {
-                    {
-                        std::lock_guard<std::mutex> lock(mutex);
-                        current.recoveryFilename.clear();
-                        require(!quitting, "Shutdown began before the physical write");
-                        current.status = "Writing physical floppy " + driveName(media.link->physicalDrive) + "…";
-                    }
-                    commitPhysical(cli, media);
-                } catch (...) {
-                    std::lock_guard<std::mutex> lock(mutex);
-                    recoveryImage = media.image;
-                    current.recoveryPending = true;
-                    throw;
-                }
+                writePhysical(cli, media);
                 status = "Physical floppy write verified: " + driveName(media.link->physicalDrive);
             } else if (job.action == Action::SaveRecovery) {
-                std::shared_ptr<const std::vector<d20::Byte>> image;
-                {
-                    std::lock_guard<std::mutex> lock(mutex);
-                    image = recoveryImage;
-                }
-                require(bool(image), "No physical floppy recovery image is available");
-                writeImage(job.file, *image, false);
-                {
-                    std::lock_guard<std::mutex> lock(mutex);
-                    recoveryImage.reset();
-                    current.recoveryPending = false;
-                }
+                exportRecovery(job.file);
                 status = "Physical floppy recovery saved: " + job.file.getFileName();
-            } else if (job.action == Action::Create) {
-                const auto bytes = blankFloppyImage();
-                writeImage(job.file, bytes, false);
-                status = "Floppy created: " + job.file.getFileName();
-            }else if(job.action==Action::Insert){require(!session.view().machine.floppyBusy,"Floppy is busy");const auto bytes=readImage(job.file);d20::FloppyState media{bytes,job.file.getFullPathName().toStdString(),job.protect||!job.file.hasWriteAccess(),true};
-                media.link=std::make_shared<d20::FloppyLink>(d20::FloppyLink{hash(*bytes).toStdString()});mount(media);if(view().ready){FloppyImageLock lock(job.file);mirror(cli,job.file,*bytes);}status="Floppy inserted: "+job.file.getFileName();
-            } else if (job.action == Action::Eject) {
-                ejectMounted();
-            }else if(job.action==Action::Refresh){refreshImage(cli,job);status="Floppy refreshed from image and native files";
-            }else {require(job.media.has_value()&&bool(job.media->image),"No floppy inserted");const auto& media=*job.media;
-                if(job.action==Action::Save){FloppyImageLock lock(job.file);
-                    require(media.link&&hash(*readImage(job.file)).toStdString()==media.link->expectedHash,"External floppy changed. Project snapshot retained; use Save Floppy As or Refresh Floppy.");
-                    auto writtenHash=hash(*media.image).toStdString();
-                    writeImage(job.file,*media.image,true);
-                    media.link->expectedHash=std::move(writtenHash);
-                    if(view().ready)mirror(cli,job.file,*media.image);status="Floppy saved: "+job.file.getFileName();
-                }else if(job.action==Action::SaveAs){writeImage(job.file,*media.image,false);auto linked=media;linked.path=job.file.getFullPathName().toStdString();linked.externalLinked=true;linked.writeProtected=false;linked.link=std::make_shared<d20::FloppyLink>(d20::FloppyLink{hash(*linked.image).toStdString()});mount(linked);if(view().ready){FloppyImageLock lock(job.file);mirror(cli,job.file,*linked.image);}status="Floppy saved as "+job.file.getFileName();
-                }else {require(view().ready,"Locate FluxEngine CLI for native-file operations");require(!session.view().machine.floppyBusy,"Floppy is busy");
-                    if (job.action == Action::Put) require(!media.writeProtected, "Floppy is write-protected");
-                    juce::TemporaryFile temporary(juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile(juce::Uuid().toString()+".img"));const auto image=temporary.getFile();require(image.replaceWithData(media.image->data(),media.image->size()),"Could not prepare floppy copy");
-                    if(job.action==Action::Export){exportImage(cli,image,job.file);status="Native floppy files exported";}
-                    else {const auto extension=job.file.getFileExtension();require(extension==".111"||extension==".222"||extension==".333"||extension==".444","Choose a native .111/.222/.333/.444 file");
-                        invoke(cli,{"putfile","-c","rolandd20","-i",image.getFullPathName(),"-l",job.file.getFullPathName(),"-p",job.file.getFileName().toUpperCase()});
-                        auto updated = media;
-                        updated.image = readImage(image);
-                        mount(updated, &media);
-                        if (updated.externalLinked) {
-                            const juce::File destination(juce::String::fromUTF8(updated.path.c_str()));
-                            require(enqueue({Action::Save, destination, updated}, true),
-                                    "External floppy save could not be queued; project snapshot retained");
-                        }
-                        status = "Native file inserted";
-                    }
-                }
+            } else {
+                status = virtualOperation(cli, job);
             }
             if (job.action == Action::Save || job.action == Action::SaveAs
                 || job.action == Action::Insert || job.action == Action::Eject
@@ -704,8 +765,6 @@ void FloppyManager::work(){
                 current.saveError = status;
             }
             if (job.action == Action::WritePhysical) {
-                if (status.containsIgnoreCase("write protected") || status.containsIgnoreCase("write-protected"))
-                    status = "Physical floppy is write-protected";
                 const auto preserved = view().recoveryFilename;
                 status += ". " + (preserved.isEmpty() ? preserveRecovery(*job.media->image)
                                                       : "Recovery image saved: " + preserved);
@@ -714,7 +773,14 @@ void FloppyManager::work(){
                 if (quitting.load()) juce::Logger::writeToLog(status);
             }
             if(job.action==Action::Probe){std::lock_guard<std::mutex> lock(mutex);current.ready=false;current.executable={};}}
-        {std::lock_guard<std::mutex> lock(mutex);current.status=status;++current.completed;if(job.action!=Action::Probe)++current.activitySerial;current.busy=!jobs.empty();current.floppyActive=std::any_of(jobs.begin(),jobs.end(),[](const auto& pending){return pending.action!=Action::Probe;});}
+        std::lock_guard<std::mutex> lock(mutex);
+        if (job.action == Action::WritePhysical) physicalWriteReserved = false;
+        current.status = status;
+        ++current.completed;
+        if (job.action != Action::Probe) ++current.activitySerial;
+        current.busy = !jobs.empty();
+        current.floppyActive = std::any_of(jobs.begin(), jobs.end(),
+            [](const auto& pending) { return pending.action != Action::Probe; });
     }
     std::shared_ptr<const std::vector<d20::Byte>> recovery;
     {
