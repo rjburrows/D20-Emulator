@@ -4,7 +4,8 @@
 #include <string_view>
 namespace d20 {
 namespace {
-constexpr int maximumBytes = 512 * 1024;
+// The application version changes independently of this wire contract.
+constexpr int sessionVersion=1;
 bool xmlSpace(char c) { return c==' ' || c=='\t' || c=='\r' || c=='\n'; }
 
 bool safeEntity(std::string_view value) {
@@ -82,7 +83,7 @@ juce::MemoryBlock decodeBlock(const juce::String& encoded, size_t expected) {
         || !encoded.substring(prefix.length()).containsOnly(".ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+"))
         throw std::runtime_error("Invalid saved data length or encoding");
     juce::MemoryBlock result;
-    if(!result.fromBase64Encoding(encoded)||result.getSize()!=expected)
+    if(!result.fromBase64Encoding(encoded)||result.getSize()!=expected || result.toBase64Encoding()!=encoded)
         throw std::runtime_error("Invalid saved data encoding");
     return result;
 }
@@ -95,9 +96,11 @@ void paths(const SessionState& state) {
 juce::MemoryBlock encodeState(const SessionState& state) {
     paths(state);
     juce::XmlElement xml("D20Session");
-    xml.setAttribute("version", 1);
+    xml.setAttribute("version", sessionVersion);
     if(state.masterVolume>1023)throw std::runtime_error("Invalid saved master volume");
     xml.setAttribute("masterVolume", int(state.masterVolume));
+    if (state.savedAtMs<0 || state.savedAtMs>253402300799999LL)
+        throw std::runtime_error("Invalid saved time");
     if (state.savedAtMs > 0)
         xml.setAttribute("savedAtMs", juce::String(state.savedAtMs));
     xml.setAttribute("profile", "AB1.12-C1.11");
@@ -109,6 +112,7 @@ juce::MemoryBlock encodeState(const SessionState& state) {
         xml.setAttribute("batterySHA256", juce::SHA256(ram).toHexString());
     }
     if (state.edits) {
+        if (!state.battery) throw std::runtime_error("Sound edits require battery RAM");
         const juce::MemoryBlock sounds(state.edits->bytes.data(), state.edits->bytes.size());
         xml.setAttribute("soundEdits", sounds.toBase64Encoding());
         xml.setAttribute("soundEditsSHA256", juce::SHA256(sounds).toHexString());
@@ -120,23 +124,44 @@ juce::MemoryBlock encodeState(const SessionState& state) {
         xml.setAttribute("floppyPath",juce::String::fromUTF8(state.floppy->path.c_str()));xml.setAttribute("floppyWriteProtected",state.floppy->writeProtected?1:0);
     }
     const auto text = xml.toString();
+    if (text.getNumBytesAsUTF8()>stateLimit) throw std::runtime_error("D-20 session too large");
     return {text.toRawUTF8(), text.getNumBytesAsUTF8()};
 }
+static SessionState migrateV1(const juce::XmlElement&);
 SessionState decodeState(const void* bytes, int size) {
-    if (!bytes || size <= 0 || size > maximumBytes) throw std::runtime_error("Invalid D-20 state size");
+    if (!bytes || size <= 0 || size > stateLimit) throw std::runtime_error("Invalid D-20 state size");
     if(!flatSessionXml({static_cast<const char*>(bytes),static_cast<size_t>(size)}))
         throw std::runtime_error("Invalid D-20 session XML structure");
+    if (!juce::CharPointer_UTF8::isValidString(static_cast<const char*>(bytes),size))
+        throw std::runtime_error("Invalid D-20 state text");
     const auto text = juce::String::fromUTF8(static_cast<const char*>(bytes), size);
     auto xml = juce::XmlDocument::parse(text);
-    if (!xml || !xml->hasTagName("D20Session") || xml->getStringAttribute("version") != "1"
+    if (!xml || !xml->hasTagName("D20Session") || xml->getStringAttribute("version") != juce::String(sessionVersion)
         || xml->getStringAttribute("profile") != "AB1.12-C1.11")
         throw std::runtime_error("Unsupported or malformed D-20 session state");
+    // Do not drop fields from a newer writer that reused the v1 number.
+    const juce::StringArray known{"version","profile","masterVolume","savedAtMs","firmwareFolder",
+        "presetFolder","battery","batterySHA256","soundEdits","soundEditsSHA256","floppy",
+        "floppySHA256","floppyPath","floppyWriteProtected"};
+    for (int i=0;i<xml->getNumAttributes();++i)
+        if (!known.contains(xml->getAttributeName(i)))
+            throw std::runtime_error("Unknown D-20 session field");
+    return migrateV1(*xml);
+}
+
+SessionState migrateV1(const juce::XmlElement& root) {
+    const auto* xml=&root;
+    // Pin pre-volume and pre-edit defaults, even if new instruments change.
     SessionState state;
+    state.masterVolume=1023;
+    if (!xml->hasAttribute("floppy") && (xml->hasAttribute("floppyPath") || xml->hasAttribute("floppyWriteProtected")))
+        throw std::runtime_error("Missing saved floppy image");
     const auto savedAt = xml->getStringAttribute("savedAtMs");
-    if (savedAt.isNotEmpty() && savedAt.length() <= 15 && savedAt.containsOnly("0123456789")) {
-        const auto time = savedAt.getLargeIntValue();
-        if (time <= 253402300799999LL) // Last millisecond of year 9999.
-            state.savedAtMs = time;
+    if (xml->hasAttribute("savedAtMs")) {
+        if (savedAt.isEmpty() || savedAt.length()>15 || !savedAt.containsOnly("0123456789")
+            || savedAt.getLargeIntValue()>253402300799999LL)
+            throw std::runtime_error("Invalid saved time");
+        state.savedAtMs=savedAt.getLargeIntValue();
     }
     if(xml->hasAttribute("masterVolume")) {
         const auto value=xml->getStringAttribute("masterVolume");

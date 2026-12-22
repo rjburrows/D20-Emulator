@@ -7,6 +7,7 @@ namespace d20 {
 // Fixed-size histogram, 50 us upper bounds with a final overflow bin.
 struct AudioDiagnostics {
     unsigned p95Micros=0, p99Micros=0, peakCallbackJitter=0, lateBlocks=0;
+    unsigned lateCallbacks=0,catchUpCallbacks=0;
     bool workerStalled=false;
 };
 class AudioTimings {
@@ -20,6 +21,8 @@ public:
         if (previousTime && time>=previousTime) {
             const auto expected=1000000ull*previousFrames/rate;
             const auto delta=time-previousTime;
+            if (delta>expected+expected/2) ++result.lateCallbacks;
+            if (delta<expected/2) ++result.catchUpCallbacks;
             result.peakCallbackJitter=std::max(result.peakCallbackJitter,
                 unsigned(std::min<std::uint64_t>(UINT32_MAX,delta>expected?delta-expected:expected-delta)));
         }

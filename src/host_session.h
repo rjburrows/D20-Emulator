@@ -1,5 +1,6 @@
 #pragma once
 #include "audio_diagnostics.h"
+#include "underrun_trace.h"
 #include "rendered_fifo.h"
 #include "session_state.h"
 #include "audio_transport.h"
@@ -27,7 +28,7 @@ class HostSession {
 public:
     enum class Action { Load, ColdReset, WarmReset, MultiPerf, Restore, Relink, Defaults, PanelTap, ValueSlider, PanelHoldDown, PanelHoldUp, KeyboardKey, MasterVolume, MidiImport, FloppyInsert, FloppyEject, ToolsSnapshot };
     enum class AudioStatus { Unavailable, Ready, Running };
-    enum class AudioScheduling { NotRequested, WindowsAudio, Unavailable };
+    enum class AudioScheduling { NotRequested, WindowsAudio, Unavailable, MacWorkgroupRequested };
     struct View {
         MachineSnapshot machine;
         std::string status = "Select firmware and preset ROM folders";
@@ -40,6 +41,8 @@ public:
         std::string previousStateFile;
         unsigned masterVolume=1023;
         AudioDiagnostics timings;
+        LossReport losses;
+        unsigned traceOverflows=0;
         unsigned audioSampleRate=0, audioBlockFrames=0, peakRenderMicros=0, peakWaitMicros=0, peakAudioQueue=0, peakRenderedQueue=0, peakMidiQueue=0;
         std::uint64_t streamBlocks=0, streamUnderrunFrames=0, streamDroppedBlocks=0, streamRecoveries=0;
         std::uint64_t transportRecoveries=0;
@@ -60,7 +63,7 @@ public:
     using DefaultsReader=std::function<SessionState()>;
     using DefaultsWriter=std::function<void(const SessionState&,bool)>;
     explicit HostSession(Loader loader = {}, RendererFactory renderer = {}, unsigned romTimeoutMs=10000,DefaultsReader defaultsReader={},DefaultsWriter defaultsWriter={},SharedLoader startupLoader=nullptr,
-                         std::function<void(SessionState&)> startupReader={});
+                         std::function<void(SessionState&)> startupReader={}, std::function<bool(bool)> schedulingHook={});
     ~HostSession();
     HostSession(const HostSession&) = delete;
     HostSession& operator=(const HostSession&) = delete;
@@ -96,6 +99,8 @@ public:
     std::shared_ptr<const SessionState> savedState() const;
     std::future<std::shared_ptr<const ToolsMemory>> toolsSnapshot();
     void cancelRomLoad();
+    bool restoreApplied(const std::shared_ptr<const SessionState>&) const;
+    void clearRestoreError();
     void rejectProjectState(const std::string&);
     void reportError(const std::string& message);
     View view() const;
@@ -143,6 +148,10 @@ private:
     DefaultsWriter defaultsWriter;
     std::shared_ptr<std::atomic<std::uint64_t>> romLoadEpoch=std::make_shared<std::atomic<std::uint64_t>>(0);
     std::shared_ptr<const SessionState> saved, pendingRestore;
+    // Exact request identity prevents a superseded worker from resolving a newer save.
+    std::weak_ptr<const SessionState> appliedRestore;
+    std::unique_ptr<UnderrunTrace> lossTrace=std::make_unique<UnderrunTrace>();
+    std::atomic<unsigned> traceOverflows{0};
     std::unique_ptr<AudioInputQueue> audioQueue=std::make_unique<AudioInputQueue>();
     std::unique_ptr<MidiWireQueue<32768>> midiOutput=std::make_unique<MidiWireQueue<32768>>();
     MidiWireEvent midiReading{};bool midiReadingValid=false;
@@ -169,6 +178,7 @@ private:
     std::atomic<TransportFault> transportFault{TransportFault::None};
     bool streamRunning=false; // Guarded by mutex.
     std::atomic<std::uint64_t> generation{0}, stream{0}, droppedAudio{0};
+    std::function<bool(bool)> schedulingHook;
     std::thread worker;
 };
 }

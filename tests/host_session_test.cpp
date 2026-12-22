@@ -221,6 +221,116 @@ void outputTransport(const std::shared_ptr<const d20::Firmware>& images) {
     l.fill(0);r.fill(0);host.readAudio(l.data(),r.data(),16,64,gen,newStream,32);
     for(float v:l)check(v==0,"failed stream emitted audio");
 }
+// Hold a single render block until the default deadline. One additional
+// block must cover the same delay, including the host's latency offset.
+void midiSuspendRecovery(const std::shared_ptr<const d20::Firmware>& images) {
+    std::atomic<bool> attached{false};
+    std::atomic<unsigned> joins{0},leaves{0};
+    auto scheduling=[&](bool active) {
+        if(attached.exchange(active)!=active) {
+            if(active) ++joins; else ++leaves;
+        }
+        return active;
+    };
+    d20::HostSession host({},[](const auto&){return std::make_unique<RampRenderer>();},
+                          10000,{},{},{},{},scheduling);
+    check(host.submit(d20::HostSession::Action::Load,images),"MIDI gap setup");
+    finished(host,1);
+    const auto original=host.audioGeneration();
+    d20::AudioBlock block;
+    block.sampleRate=48000;
+    block.count=1; block.byteCount=3; block.events[0].size=3;
+    block.bytes[0]=0xb0; block.bytes[1]=7; block.bytes[2]=98;
+    std::array<float,1024> left{},right{};
+    auto run=[&](unsigned frames,bool realtime) {
+        ++block.ticket;
+        block.stream=host.startStream();
+        block.generation=host.audioGeneration();
+        block.samples=frames;
+        block.end=250ull*frames;
+        block.realtime=realtime;
+        check(host.enqueueAudio(block) && host.awaitOfflineAudio(block.ticket,block.generation),"MIDI stream failed");
+        host.readAudio(left.data(),right.data(),frames,0,block.generation,block.stream,0);
+        check(left.front()>0 && !host.view().streamUnderrunFrames,"restart dropped first block");
+    };
+    for(unsigned n=0;n<12;++n) {
+        run(128u<<(n%4),true);
+        run(256,false);
+        check(!attached && host.audioGeneration()==original,"device restart changed generation");
+    }
+    check(joins==12 && leaves==12,"scheduling transitions unbalanced");
+
+    // A same-stream suspension followed by panel activity retires the
+    // outstanding ticket. Submit it deliberately after the generation changes.
+    run(480,true);
+#if defined(_WIN32)
+    // MMCSS owns the idle deadline here. The simulated group is released
+    // by the next control command after the 100 ms idle window expires.
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+#else
+    const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+    while(attached && std::chrono::steady_clock::now()<until)
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    check(!attached,"suspended stream did not detach");
+#endif
+    check(host.setValueSlider(55),"suspended panel event rejected");
+    finished(host,2);
+    check(!attached,"control activity retained scheduling hook");
+    check(host.audioGeneration()==original+2 && !host.enqueueAudio(block),"stale MIDI block accepted");
+    const auto before=host.view();
+    check(before.droppedBlocks==1 && !before.transportRecoveries,"wrong MIDI gap signature");
+    run(1024,true);
+    check(host.audioGeneration()==original+2 && host.view().droppedBlocks==1,"second restart after MIDI gap");
+}
+
+void stabilityDeadline(const std::shared_ptr<const d20::Firmware>& images) {
+    for (unsigned rate : {44100u,96000u}) for (bool extra : {false,true}) {
+        const unsigned size=rate==44100 ? 512 : 1024;
+        const auto latency=d20::audioPipelineLatency(rate,size,false,extra);
+        const auto base=d20::audioPipelineLatency(rate,size,false);
+        std::promise<void> entered,release;
+        auto gate=release.get_future().share();
+        std::atomic<bool> waiting{true},attached{false};
+        std::thread::id workerId;
+        {
+            auto hook=[&](bool active) {
+                if (active && waiting.exchange(false)) {
+                    workerId=std::this_thread::get_id();
+                    entered.set_value();
+                    gate.wait_for(std::chrono::seconds(5));
+                }
+                attached.store(active);
+                return active;
+            };
+            d20::HostSession host({},[](const auto&){return std::make_unique<RampRenderer>();},
+                                  10000,{},{},{},{},hook);
+            check(host.submit(d20::HostSession::Action::Load,images),"deadline fixture rejected");
+            finished(host,1);
+            d20::AudioBlock b;
+            b.generation=host.audioGeneration(); b.stream=host.startStream();
+            b.sampleRate=rate; b.samples=size; b.end=12000000ULL*size/rate;
+            b.ticket=1; b.realtime=true;
+            check(host.enqueueAudio(b),"deadline enqueue failed");
+            check(entered.get_future().wait_for(std::chrono::seconds(3))==std::future_status::ready
+                  && workerId!=std::this_thread::get_id(),"scheduling ran outside worker");
+            std::vector<float> left(size),right(size);
+            for(unsigned pos=0;pos<=base;pos+=size)
+                host.readAudio(left.data(),right.data(),size,pos,b.generation,b.stream,latency);
+            release.set_value();
+            check(host.awaitOfflineAudio(1,b.generation),"worker did not resume");
+            const auto v=host.view();
+            check(v.streamUnderrunFrames==(extra?0u:size),"incorrect protection at deadline");
+            if(extra) {
+                host.readAudio(left.data(),right.data(),size,latency,b.generation,b.stream,latency);
+                check(left.front()!=0 && !host.view().streamUnderrunFrames,"delayed audio did not arrive");
+            } else {
+                check(v.losses.count==1 && v.losses.recent[0].matched
+                      && v.losses.recent[0].missing==size,"missing deadline trace");
+            }
+        }
+        check(!attached.load(),"scheduling hook did not detach on exit");
+    }
+}
 void stalledAudioAndDeviceRestart(const std::shared_ptr<const d20::Firmware>& images) {
     std::promise<void> rendering;
     auto entered = rendering.get_future();
@@ -461,7 +571,7 @@ int main() {
     directSysexShutdown();
     directSysexBackPressure();
     directSysexPortSwitch();
-    outputTransport(good);stalledAudioAndDeviceRestart(good);overflowRecovery(good);livePanel(good);largeOutputBlock(good);timelineRecovery(good);keyboardPressure(good);sysexInputHost();
+    outputTransport(good);stabilityDeadline(good);midiSuspendRecovery(good);stalledAudioAndDeviceRestart(good);overflowRecovery(good);livePanel(good);largeOutputBlock(good);timelineRecovery(good);keyboardPressure(good);sysexInputHost();
     std::cout << "PASS: timestamped stereo output, fixed latency, offline waits, restart isolation and failure muting.\n";
     std::cout << "PASS: host worker lifecycle, command order, ROM requirements, fault reporting, copied snapshots and isolation.\n";
 }

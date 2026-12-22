@@ -7,10 +7,10 @@ Python, JUCE and compiler tools are needed only for building, not for running.
 
 ## Download installers
 
-[D-20 Emulator 0.1.59 pre-release](https://github.com/rjburrows/D20-Emulator/releases/tag/v0.1.59) · No GitHub account required.
+[D-20 Emulator 0.1.60 pre-release](https://github.com/rjburrows/D20-Emulator/releases/tag/v0.1.60) · No GitHub account required.
 
-- [macOS universal installer (.pkg)](https://github.com/rjburrows/D20-Emulator/releases/download/v0.1.59/D20Emulator-0.1.59-macOS-universal.pkg) for Apple silicon and Intel
-- [Windows x64 installer (.exe)](https://github.com/rjburrows/D20-Emulator/releases/download/v0.1.59/D20Emulator-0.1.59-Windows-x64-Setup.exe)
+- [macOS universal installer (.pkg)](https://github.com/rjburrows/D20-Emulator/releases/download/v0.1.60/D20Emulator-0.1.60-macOS-universal.pkg) for Apple silicon and Intel
+- [Windows x64 installer (.exe)](https://github.com/rjburrows/D20-Emulator/releases/download/v0.1.60/D20Emulator-0.1.60-Windows-x64-Setup.exe)
 
 For manual installation ZIPs and SHA-256 checksums, expand **Assets** on the
 pre-release page. The source archives contain code only. Supply your own ROMs.

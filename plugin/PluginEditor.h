@@ -30,7 +30,11 @@ private:
     void refreshConfig(const FloppyManager::View&);
     void refreshSysex();
     void refreshFloppyPage(const FloppyManager::View&);
-    void floppyFile(unsigned operation);
+    enum class DriveAction { none, insert, eject };
+    DriveAction driveAction() const;
+    void clickDriveButton();
+    std::function<void(int)> ejectResponse(const d20::FloppyState&);
+    void floppyFile(unsigned operation, bool emptyOnly=false);
     std::array<juce::TextButton*,10> floppyControls();
     void showFloppyContextMenu(juce::Point<int> screenPosition);
     void showTools(unsigned operation);
@@ -53,6 +57,8 @@ private:
     juce::TextButton firmware{"Firmware ROM folder"}, presets{"Presets/Reverb ROM folder"}, boot{"Cold boot"}, warm{"Warm boot"};
     juce::TextButton importSysex{"Load SysEx file"},clearCapture{"Clear capture"},exportSysex{"Save .syx"};
     juce::TextButton resetSysexInput{"Reset input"};
+    juce::TextButton discardRecovery{"Discard Unresolved State"};
+    juce::ToggleButton extraBlock{"Extra stability buffer (+1 block)"};
     juce::ToggleButton safeSysexPacing{"Safe incoming SysEx pacing (120 ms)"};
     juce::Label sysexInputStatus;
     juce::ComboBox sysexIn,sysexOut;

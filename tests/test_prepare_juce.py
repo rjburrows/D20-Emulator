@@ -28,6 +28,18 @@ class PrepareJuceTests(unittest.TestCase):
             devices + 'juce_MidiDevices.h': '    void start();\n    virtual ~MidiInputCallback()  = default;\n',
             devices + 'juce_MidiDevices.cpp': '    void start()\n    { }\n        connection.addConsumer (*this);\nMidiInput::MidiInput() = default;\n',
             self.standalone_header: (
+                """            MemoryBlock data;
+            processor->getStateInformation (data);
+
+            settings->setValue ("filterState", data.toBase64Encoding());
+            MemoryBlock data;
+
+            if (data.fromBase64Encoding (settings->getValue ("filterState")) && data.getSize() > 0)
+                processor->setStateInformation (data.getData(), (int) data.getSize());
+    void resetToDefaultState()
+    {
+            if (! fc.getResult().replaceWithData (data.getData(), data.getSize()))
+"""
                 'namespace juce\n{\n'
                 '            if (fc.getResult().loadFileAsData (data))\n'
                 '            {\n'
@@ -55,6 +67,9 @@ class PrepareJuceTests(unittest.TestCase):
             self.assertEqual(juce.read_text(self.source / name), original)
             self.assertNotEqual(juce.read_text(self.output / name), original)
         standalone = juce.read_text(self.output / self.standalone_header)
+        for hook in ('readStateFile', 'saveResume', 'restoreResume', 'canReset'):
+            self.assertEqual(standalone.count('d20::' + hook), 1)
+        self.assertNotIn('loadFileAsData', standalone)
         self.assertIn('d20::loadStandaloneStateFile (*processor, data, fc.getResult())', standalone)
         marker = self.output / '.d20-sysex-patch.json'
         before = marker.stat().st_mtime_ns

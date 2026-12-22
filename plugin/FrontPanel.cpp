@@ -270,6 +270,12 @@ void FrontPanel::mouseDown(const juce::MouseEvent& e) {
             onFloppyContextMenu(e.getScreenPosition());
         return;
     }
+    // Use the painted slot and allow a little padding around the narrow button.
+    if (e.mods.isLeftButtonDown() && (floppySlotBounds().contains(e.position)
+        || ejectButtonBounds().expanded(4,3).contains(e.position))) {
+        if (onFloppyButton) onFloppyButton();
+        return;
+    }
     const int note = keyboardNoteAt(e.position);
     if (e.mods.isLeftButtonDown() && keyboardVisible && keyboardReady && note >= 0) {
         grabKeyboardFocus();
@@ -303,9 +309,9 @@ void FrontPanel::paint(juce::Graphics& g) {
         g.setGradientFill(juce::ColourGradient(juce::Colour(0xff555e60),x,59,juce::Colour(0xff1a272c),x+6,210,false)); g.fillPath(rib);
     }
     gradient(g,floppyDriveBounds().toFloat(),juce::Colour(0xff3d484c),juce::Colour(0xff0a1216),2);
-    gradient(g,{34,238,117,9},juce::Colour(0xff020709),juce::Colour(0xff445258),1);
+    gradient(g,floppySlotBounds(),juce::Colour(0xff020709),juce::Colour(0xff445258),1);
     g.setColour(juce::Colour(0xff010405)); g.fillRect(36,239,113,5);
-    gradient(g,{122,250,23,5},juce::Colour(0xff566265),juce::Colour(0xff121c20),1);
+    gradient(g,ejectButtonBounds(),juce::Colour(0xff566265),juce::Colour(0xff121c20),1);
     const bool driveOn=juce::Time::getMillisecondCounterHiRes()<floppyLedUntil;
     if(driveOn){g.setColour(juce::Colour(0xffff392d).withAlpha(0.17f));g.fillRoundedRectangle(35,247,15,9,3);}
     g.setColour(juce::Colour(driveOn?0xffff493c:0xff251310));g.fillRoundedRectangle(39,250,7,3,0.7f);

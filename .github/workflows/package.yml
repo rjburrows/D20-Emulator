@@ -40,8 +40,12 @@ jobs:
           -DD20_STATIC_MSVC_RUNTIME=ON
       - name: Build
         run: cmake --build build/release --config Release --parallel 3
-      - name: Public C++ and Python tests (no ROMs)
-        run: ctest --test-dir build/release -C Release --output-on-failure
+      - name: Require historical state compatibility
+        run: ctest --test-dir build/release -C Release -R '^d20_state_compatibility$' --no-tests=error --output-on-failure
+      - name: Require stable plug-in identity
+        run: ctest --test-dir build/release -C Release -R '^d20_plugin_identity$' --no-tests=error --output-on-failure
+      - name: Remaining public C++ and Python tests (no ROMs)
+        run: ctest --test-dir build/release -C Release -E '^d20_(state_compatibility|plugin_identity)$' --no-tests=error --output-on-failure
       - name: Locate Windows installer compiler
         if: runner.os == 'Windows'
         shell: pwsh

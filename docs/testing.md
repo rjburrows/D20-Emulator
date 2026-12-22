@@ -182,11 +182,13 @@ Run the extended test separately with local ROMs.
 
 ```sh
 D20ShellTest --endurance "/path/to/firmware" "/path/to/sound-roms"
+D20ShellTest --callback-timing "/path/to/firmware" "/path/to/sound-roms"
 ```
 
 The test restores and destroys 100 independent processors, then simulates device
 restarts at 44.1, 48, 96 and 48 kHz with buffers of 64 through 1024 frames.
-It schedules 300 callbacks per configuration and reports underruns and recoveries.
+After a missed deadline the endurance driver schedules the next callback from
+the current time to avoid an artificial burst. It schedules 300 callbacks per configuration and reports underruns and recoveries.
 Scheduling depends on the OS and test load. This does not exercise a physical
 driver. The final stage renders 30 minutes of simulated playback in one-minute
 passes, alternating paced and unpaced synthetic SysEx transfers and saving
@@ -201,3 +203,43 @@ duration. Over-budget counts blocks whose queue wait plus rendering exceeded
 one block duration. Buffering can absorb a late block, so also check underrun
 frames. A stalled worker warning indicates queued work with no recorded
 progress for over 500 ms. Restart audio and retain the diagnostics if it recurs.
+
+The separate `--callback-timing` test compares that pacing with a driver
+that catches up immediately after a missed deadline. It tests 44.1 kHz/512
+and 96 kHz/1024 with the original latency and one extra block, injecting
+0, 30 or 55 ms of delay. Run it alone for a baseline. An intentional
+catch-up burst may exhaust the buffer. Compare lost frames separately from
+driver misses and dropped input blocks. These simulated runs cannot verify
+a particular DAW, device or macOS audio workgroup.
+
+Late and short intervals exceed 150% or fall below 50% of the previous
+block duration. The last eight loss records show the first missing sample
+and missing frame count. For matched blocks compare time available before
+the loss with queue wait plus wall-clock render time. A short available
+interval can indicate host catch-up. A large gap between wall and worker CPU
+time can indicate scheduling delays. Windows CPU timing can round to zero.
+The worker matches against 256 recent blocks. Details may lag or overflow
+under load, so use the total underrun counter for the full stream.
+A workgroup request indicates that the host supplied a group. JUCE does
+not confirm whether macOS accepted membership.
+
+## 0.1.60 recovery and envelope regressions
+
+- **Floppy** — The test CLI simulates companion-folder recreation, renamed
+  files, conflicting edits and interrupted extraction. Tests compare saved
+  image bytes after shutdown and after simulated disconnects during preflight,
+  writing and verification. Permission checks depend on the test account.
+- **State** — Four simulated AU/VST3 processors restore different sessions
+  concurrently. Other tests close during a blocked ROM read, reopen standalone
+  settings after interruption and reject stale discard confirmations.
+- **Audio** — A test scheduling hook counts repeated attach/detach transitions
+  during buffer changes. The suspended-stream test deliberately submits an old
+  MIDI block after panel activity changes the generation. The expected result
+  is one rejected block, a generation increase of two and a successful restart.
+  This reproduces a symptom. It cannot establish the cause of an earlier
+  intermittent restart or verify live macOS workgroup membership.
+- **TVA** — The D-20 synth runs dry with synthetic oscillator partials and
+  zero-filled test storage. Tests compare zero and nonzero level 3, time
+  key follow, velocity, short and sustained notes and independent partials
+  across two parts. The 2 ms RMS windows guard the current renderer's
+  response to the synthetic input. They are not a physical D-20 reference.

@@ -114,28 +114,9 @@ inline void processorEndurance(const juce::File& firmware,const juce::File& pres
     const auto packet=sysexPacket(0x12,{8,0,0,'S','T','R','E','S','S',' ',' ',' ','1'});
     auto bulk=std::make_shared<std::vector<d20::Byte>>();
     for (int i=0;i<16;++i) bulk->insert(bulk->end(),packet.begin(),packet.end());
-    for (int rate : {44100,48000,96000,48000}) {
-        for (int size : {64,128,256,512,1024}) {
-            source.setNonRealtime(false);
-            source.prepareToPlay(rate,size);
-            juce::AudioBuffer<float> buffer(2,size);
-            juce::MidiBuffer midi;
-            const auto begin=std::chrono::steady_clock::now();
-            for (int i=0;i<300;++i) {
-                midi.clear();
-                if (i==20) midi.addEvent(juce::MidiMessage::noteOn(1,60,juce::uint8(90)),0);
-                if (i==180) midi.addEvent(juce::MidiMessage::noteOff(1,60),0);
-                source.processBlock(buffer,midi);
-                std::this_thread::sleep_until(begin+std::chrono::microseconds(1000000LL*(i+1)*size/rate));
-            }
-            const auto v=source.session.view();
-            std::cout<<rate<<" Hz "<<size<<" frames, p95/p99 us "<<v.timings.p95Micros
-                     <<"/"<<v.timings.p99Micros<<", underruns "<<v.streamUnderrunFrames
-                     <<", recoveries "<<v.streamRecoveries<<std::endl;
-            check(v.machine.fault.empty() && v.streamBlocks && !v.timings.workerStalled,"device restart failed");
-            source.releaseResources();
-        }
-    }
+    for (int rate : {44100,48000,96000,48000})
+        for (int size : {64,128,256,512,1024})
+            timedCallbacks(source,rate,size,true);
     // Isolate offline counters from scheduler-dependent real-time measurements.
     D20Processor playback;
     playback.setStateInformation(state.getData(),int(state.getSize()));

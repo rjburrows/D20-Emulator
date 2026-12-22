@@ -31,7 +31,8 @@
 
 Standalone starts with **On launch: Resume previous session** selected.
 If there is no previous session, it uses the startup choice. Explicitly
-opening a saved file always loads that file. Saving a default from AU or
+opening a saved file takes priority over the startup preference. If a previous
+restore is unresolved, [recover or discard it first](state-compatibility.md). Saving a default from AU or
 VST3 works the same way as saving one from standalone.
 
 A project, duplicated track or host preset recalls its own state when the

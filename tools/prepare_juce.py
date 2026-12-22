@@ -133,6 +133,10 @@ def patch_tree(source, output, expected, fingerprint):
     path = output / 'modules/juce_audio_plugin_client/Standalone/juce_StandaloneFilterWindow.h'
     text = replace_once(read_text(path), 'namespace juce\n{',
                         'namespace d20 {\n'
+                        'bool saveResume (juce::AudioProcessor&, juce::PropertySet&);\n'
+                        'void restoreResume (juce::AudioProcessor&, const juce::String&);\n'
+                        'bool canReset (juce::AudioProcessor&);\n'
+                        'bool readStateFile (const juce::File&, juce::MemoryBlock&);\n'
                         'void loadStandaloneStateFile (juce::AudioProcessor&, const juce::MemoryBlock&, const juce::File&);\n'
                         '}\n\nnamespace juce\n{')
     text = replace_once(text,
@@ -142,6 +146,23 @@ def patch_tree(source, output, expected, fingerprint):
                         '            if (fc.getResult().loadFileAsData (data))\n'
                         '            {\n'
                         '                d20::loadStandaloneStateFile (*processor, data, fc.getResult());')
+    text = replace_once(text, 'if (fc.getResult().loadFileAsData (data))',
+                        'if (d20::readStateFile (fc.getResult(), data))')
+    text = replace_once(text, """            MemoryBlock data;
+            processor->getStateInformation (data);
+
+            settings->setValue ("filterState", data.toBase64Encoding());""",
+                        '            d20::saveResume (*processor, *settings);')
+    text = replace_once(text, """            MemoryBlock data;
+
+            if (data.fromBase64Encoding (settings->getValue ("filterState")) && data.getSize() > 0)
+                processor->setStateInformation (data.getData(), (int) data.getSize());""",
+                        '            d20::restoreResume (*processor, settings->getValue ("filterState"));')
+    text = replace_once(text, '    void resetToDefaultState()\n    {',
+                        '    void resetToDefaultState()\n    {\n'
+                        '        if (! d20::canReset (*getAudioProcessor())) return;')
+    text = replace_once(text, '            if (! fc.getResult().replaceWithData',
+                        '            if (data.getSize() == 0 || ! fc.getResult().replaceWithData')
     write_text(path, text)
     saved = {'policy': 'D20-4096-v1', 'fingerprint': fingerprint, 'upstream': str(source),
              'patched_files': {name: hashlib.sha256((output / name).read_bytes()).hexdigest() for name in expected}}

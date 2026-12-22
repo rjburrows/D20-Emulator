@@ -36,7 +36,12 @@ D20Processor::D20Processor(juce::File recoveryFolder) : AudioProcessor(BusesProp
     }, [](const d20::Firmware& f) -> std::unique_ptr<d20::SoundRenderer> {
         return f.pcm ? std::make_unique<d20::LaRenderer>(f) : nullptr;
     },10000,[]{return d20::loadRomLocations();},[](const d20::SessionState& state,bool replace){d20::saveRomLocations(state,replace);},
-      [](const d20::SessionState& state){return readSessionRoms(state, true);},d20::startup::applyStartup) {
+      [](const d20::SessionState& state){return readSessionRoms(state, true);},d20::startup::applyStartup
+#if JUCE_MAC
+      ,[this](bool active){ return group.update(active); }
+#endif
+    ) {
+    extraRequested.store(d20::startup::stabilityBuffer());
     floppies=std::make_shared<FloppyManager>(session,std::move(recoveryFolder));
     tools=std::make_shared<ToolsManager>(session);
     std::weak_ptr<FloppyManager> weak=floppies;
@@ -84,6 +89,11 @@ void D20Processor::handlePartialSysexMessage(juce::MidiInput*,const juce::uint8*
 bool D20Processor::isBusesLayoutSupported(const BusesLayout& layout) const {
     return layout.getMainOutputChannelSet() == juce::AudioChannelSet::stereo() && layout.getMainInputChannelSet().isDisabled();
 }
+bool D20Processor::requestStabilityBuffer(bool enabled) {
+    if (!d20::startup::setStabilityBuffer(enabled)) return false;
+    extraRequested.store(enabled);
+    return true;
+}
 void D20Processor::prepareToPlay(double hz, int maxBlock) {
     prepared = false; incomingNotes.reset(); streamId = session.startStream();
     try {
@@ -96,7 +106,9 @@ void D20Processor::prepareToPlay(double hz, int maxBlock) {
 #else
         constexpr bool windowsAudio = false;
 #endif
-        const auto latency=d20::audioPipelineLatency(outputRate, unsigned(maxBlock), windowsAudio);
+        const bool extra=extraRequested.load() && maxBlock>0;
+        const auto latency=d20::audioPipelineLatency(outputRate, unsigned(maxBlock), windowsAudio, extra);
+        extraActive.store(extra);
         outputLatency.store(latency,std::memory_order_relaxed);
         midiOutputReserve.ensureSize(d20::HostMidiBuffer::storageBytes);
         setLatencySamples(int(latency));prepared = true;
@@ -242,13 +254,59 @@ juce::AudioProcessorEditor* D20Processor::createEditor() {
     if (wrapperType == wrapperType_Standalone) standaloneStartup = false;
     return new D20Editor(*this);
 }
+bool D20Processor::unresolvedLocked() {
+    if (recovery.id && session.restoreApplied(recovery.request)) recovery={};
+    return recovery.id!=0;
+}
+std::uint64_t D20Processor::unresolvedState() {
+    const std::lock_guard lock(stateCacheMutex);
+    unresolvedLocked();
+    return recovery.id;
+}
+bool D20Processor::discardState(std::uint64_t confirmedRequest) {
+    const std::lock_guard lock(stateCacheMutex);
+    if (!confirmedRequest || !unresolvedLocked() || recovery.id!=confirmedRequest || session.view().busy)
+        return false;
+    if (!session.view().loaded && recovery.request && !recovery.request->manualFile) {
+        // A missing-ROM host restore can leave only an inactive candidate.
+        // Do not write that candidate back after explicit discard.
+        if (!session.submit(d20::HostSession::Action::Restore,{},std::make_shared<d20::SessionState>()))
+            return false;
+    }
+    recovery={};
+    session.clearRestoreError();
+    return true;
+}
 bool D20Processor::loadFolders(const juce::File& firmware, const juce::File& presets) {
-    auto state = std::make_shared<d20::SessionState>(*session.savedState());
-    state->firmwareFolder = firmware.getFullPathName().toStdString();
-    state->presetFolder = presets.getFullPathName().toStdString();
-    return session.submit(d20::HostSession::Action::Relink, {}, state);
+    const std::lock_guard lock(stateCacheMutex);
+    const bool retry=unresolvedLocked() && recovery.request;
+    auto state=std::make_shared<d20::SessionState>(*(retry ? recovery.request : session.savedState()));
+    state->firmwareFolder=firmware.getFullPathName().toStdString();
+    state->presetFolder=presets.getFullPathName().toStdString();
+    if (!session.submit(d20::HostSession::Action::Relink, {}, state)) return false;
+    if (retry) {
+        recovery.request=state;
+        recovery.id=++nextRequest;
+    }
+    return true;
 }
 void D20Processor::getStateInformation(juce::MemoryBlock& data) {
+    const std::lock_guard lock(stateCacheMutex);
+    if (unresolvedLocked() && !(recovery.request && recovery.request->manualFile)) {
+        data=recovery.original; // Empty if the host exceeded the retention limit.
+        return;
+    }
+    writeStateLocked(data);
+}
+bool D20Processor::saveResume(juce::PropertySet& settings) {
+    const std::lock_guard lock(stateCacheMutex);
+    if (unresolvedLocked() || session.view().busy) return false;
+    juce::MemoryBlock data;
+    writeStateLocked(data);
+    settings.setValue("filterState",data.toBase64Encoding());
+    return true;
+}
+void D20Processor::writeStateLocked(juce::MemoryBlock& data) {
     const auto state = session.savedState();
     if (wrapperType == wrapperType_Standalone) {
         auto snapshot = *state;
@@ -257,7 +315,6 @@ void D20Processor::getStateInformation(juce::MemoryBlock& data) {
     } else {
         // Published snapshots are immutable. A new snapshot, including a pending
         // restore, must always supersede the previous project's bytes.
-        std::lock_guard<std::mutex> lock(stateCacheMutex);
         if (encodedSnapshot.lock() != state) {
             encodedState = d20::encodeState(*state);
             encodedSnapshot = state;
@@ -272,22 +329,76 @@ void D20Processor::restoreState(const void* bytes, int size, const juce::String&
     // Old previews stored only this marker; there is no RAM to recover.
     constexpr char legacy[] = "D20-SHELL-1";
     if (bytes && size == sizeof(legacy) && std::memcmp(bytes, legacy, sizeof(legacy)) == 0) return;
+    const std::lock_guard lock(stateCacheMutex);
+    const bool manual=fileName.isNotEmpty();
+    const bool resume=wrapperType==wrapperType_Standalone && !manual && std::exchange(standaloneStartup,false);
+    if (resume && !d20::startup::resumeOnLaunch()) return;
+    if (manual && unresolvedLocked()) {
+        session.reportError("Relink ROMs or discard the unresolved state in Config before importing.");
+        return;
+    }
+    const bool preserve=!manual && (watchesProject() || resume);
+    if (preserve) {
+        recovery={};
+        recovery.id=++nextRequest;
+        if (bytes && size>0 && size<=d20::stateLimit)
+            recovery.original.replaceAll(bytes,size_t(size));
+    }
     try {
-        const bool resume=wrapperType==wrapperType_Standalone && std::exchange(standaloneStartup,false)
-                          && fileName.isEmpty();
-        if (resume && !d20::startup::resumeOnLaunch()) return;
-        auto state = d20::decodeState(bytes, size);
-        if (resume && !state.battery && state.firmwareFolder.empty() && state.presetFolder.empty()) return;
-        state.loadedFileName = fileName.replaceCharacters("\r\n\t", "   ").toStdString();
-        if (resume && state.savedAtMs == 0)
-            state.savedAtMs = standaloneSettingsFile().getLastModificationTime().toMilliseconds();
-        auto restored = std::make_shared<const d20::SessionState>(std::move(state));
-        if (!session.submit(d20::HostSession::Action::Restore, {}, std::move(restored)))
-            session.reportError("Could not queue restored session");
+        auto state=d20::decodeState(bytes,size);
+        if (resume && !state.battery && !state.floppy && state.firmwareFolder.empty() && state.presetFolder.empty()) {
+            recovery={};
+            return;
+        }
+        state.loadedFileName=fileName.replaceCharacters("\r\n\t","   ").toStdString();
+        state.manualFile=manual;
+        if (resume && state.savedAtMs==0)
+            state.savedAtMs=standaloneSettingsFile().getLastModificationTime().toMilliseconds();
+        auto restored=std::make_shared<const d20::SessionState>(std::move(state));
+        // Keep a decoded manual candidate for explicit folder repair. Its source
+        // file remains the backup and Save As continues to use the live instrument.
+        if (manual) recovery.id=++nextRequest;
+        if (preserve || manual) recovery.request=restored;
+        // Manual imports have a file on disk. Boot a candidate before swapping it in.
+        using Action=d20::HostSession::Action;
+        if (!session.submit(manual ? Action::Relink : Action::Restore,{},restored))
+            throw std::runtime_error("Could not queue restored session");
     } catch (const std::exception& error) {
-        if (watchesProject()) session.rejectProjectState(error.what());
+        if (preserve) session.rejectProjectState(error.what());
         else session.reportError(error.what());
     }
+}
+bool d20::readStateFile(const juce::File& file,juce::MemoryBlock& data) {
+    juce::FileInputStream in(file);
+    const auto size=in.getTotalLength();
+    if (!in.openedOk() || size<=0 || size>stateLimit) return false;
+    data.reset();
+    return in.readIntoMemoryBlock(data,stateLimit+1)==size_t(size) && in.getStatus().wasOk();
+}
+bool d20::saveResume(juce::AudioProcessor& processor,juce::PropertySet& settings) {
+    return static_cast<D20Processor&>(processor).saveResume(settings);
+}
+bool d20::canReset(juce::AudioProcessor& processor) {
+    auto& p=static_cast<D20Processor&>(processor);
+    if (!p.unresolvedState()) return true;
+    p.session.reportError("Resolve or discard the previous state in Config before resetting.");
+    return false;
+}
+void d20::restoreResume(juce::AudioProcessor& processor,const juce::String& encoded) {
+    if (encoded.isEmpty()) return;
+    // JUCE allocates from the length prefix. Bound both the text and decoded size first.
+    if (encoded.length()<=8+(8*stateLimit+5)/6) {
+        const auto prefix=encoded.upToFirstOccurrenceOf(".",false,false);
+        const int size=prefix.length()<=6 ? prefix.getIntValue() : 0;
+        juce::MemoryBlock data;
+        if (size>0 && size<=stateLimit && prefix==juce::String(size)
+            && encoded.length()==prefix.length()+1+(8*size+5)/6
+            && data.fromBase64Encoding(encoded) && data.toBase64Encoding()==encoded) {
+            processor.setStateInformation(data.getData(),size);
+            return;
+        }
+    }
+    processor.setStateInformation(nullptr,0);
 }
 void d20::loadStandaloneStateFile(juce::AudioProcessor& processor, const juce::MemoryBlock& bytes,
                                   const juce::File& file) {

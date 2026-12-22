@@ -10,11 +10,12 @@
 namespace d20 {
 // Keep audio delayed by at least one callback so the worker can produce it.
 // A half-block margin and a 10 ms floor cover the Windows low-latency path.
-constexpr unsigned audioPipelineLatency(unsigned sampleRate, unsigned blockSize, bool windows) noexcept {
+constexpr unsigned audioPipelineLatency(unsigned sampleRate, unsigned blockSize, bool windows, bool extra=false) noexcept {
+    const auto margin=extra ? blockSize : 0u;
     if (!windows)
-        return std::max(2048u, 2u * blockSize);
+        return margin+std::max(2048u, 2u * blockSize);
     const unsigned minimum = (sampleRate + 99u) / 100u;
-    return std::max(minimum, blockSize + (blockSize + 1u) / 2u);
+    return margin+std::max(minimum, blockSize + (blockSize + 1u) / 2u);
 }
 
 // Two pending blocks indicate that the render worker has missed at least one

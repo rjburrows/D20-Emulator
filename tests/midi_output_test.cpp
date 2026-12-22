@@ -127,6 +127,8 @@ struct ProcessorFixture : Capture {
             std::cerr << "MIDI diagnostics: status=" << view.status << " rx=" << view.machine.midiRxOverruns
                       << " out=" << view.midiOutputErrors << " midi=" << view.droppedMidi
                       << " blocks=" << view.droppedBlocks << " underrun=" << view.underrunFrames
+                      << " recoveries=" << view.transportRecoveries << " last error=" << view.lastAudioError
+                      << " callbacks=" << view.audioBlocks << " sample=" << sample
                       << " generation=" << generation << '/' << processor.session.audioGeneration() << '\n';
         check(view.machine.fault.empty() && !view.machine.midiRxOverruns && !view.midiOutputErrors
               && !view.droppedMidi && !view.droppedBlocks && !view.underrunFrames

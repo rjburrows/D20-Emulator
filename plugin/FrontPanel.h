@@ -21,6 +21,7 @@ public:
     bool partActive(unsigned part)const{return part<9&&partActivityUntil[part]>juce::Time::getMillisecondCounterHiRes();}
     std::function<bool(unsigned,bool)> onKeyboard;
     std::function<void(juce::Point<int>)> onFloppyContextMenu;
+    std::function<void()> onFloppyButton;
 
     void releaseHeldButtons();
     static const juce::String& holdHint();
@@ -100,6 +101,8 @@ private:
     IncomingNotes::Keys incomingKeys;
     d20::MachineSnapshot machine;
     static juce::Rectangle<int> floppyTrayBounds(){return {21,5,143,265};}
+    static juce::Rectangle<float> floppySlotBounds(){return {34,238,117,9};}
+    static juce::Rectangle<float> ejectButtonBounds(){return {122,250,23,5};}
     static juce::Rectangle<int> floppyDriveBounds(){return {27,229,132,32};}
     static juce::Rectangle<int> keyboardBounds(){return {178,286,1060,132};}
     bool driveLedShown=false;

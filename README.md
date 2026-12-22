@@ -2,8 +2,7 @@
 
 ![D-20 Emulator standalone app with the front panel, LCD and keyboard visible](docs/images/d20-standalone.png)
 
-An independent, firmware-driven Roland D-20 emulator. **Version 0.1.59 is an
-experimental test build**, with Standalone and VST3 builds for macOS/Windows and
+An independent, firmware-driven Roland D-20 emulator. **Version 0.1.60 is an experimental preview**, with Standalone and VST3 builds for macOS/Windows and
 an AU build for macOS. The original firmware drives the panel, sound selection,
 MIDI handling and sequencer. The adapter connects it to LA synthesis, optional
 BOSS reverb and modern audio hosts. This preview is intended for personal
@@ -55,10 +54,10 @@ and its Munt-based LA32 renderer with BOSS reverb support.
 
 ## Download installers
 
-[D-20 Emulator 0.1.59 pre-release](https://github.com/rjburrows/D20-Emulator/releases/tag/v0.1.59) · No GitHub account required.
+[D-20 Emulator 0.1.60 pre-release](https://github.com/rjburrows/D20-Emulator/releases/tag/v0.1.60) · No GitHub account required.
 
-- [macOS universal installer (.pkg)](https://github.com/rjburrows/D20-Emulator/releases/download/v0.1.59/D20Emulator-0.1.59-macOS-universal.pkg) for Apple silicon and Intel
-- [Windows x64 installer (.exe)](https://github.com/rjburrows/D20-Emulator/releases/download/v0.1.59/D20Emulator-0.1.59-Windows-x64-Setup.exe)
+- [macOS universal installer (.pkg)](https://github.com/rjburrows/D20-Emulator/releases/download/v0.1.60/D20Emulator-0.1.60-macOS-universal.pkg) for Apple silicon and Intel
+- [Windows x64 installer (.exe)](https://github.com/rjburrows/D20-Emulator/releases/download/v0.1.60/D20Emulator-0.1.60-Windows-x64-Setup.exe)
 
 For manual installation ZIPs and SHA-256 checksums, expand **Assets** on the
 pre-release page. The source archives contain code only. Supply your own ROMs.
@@ -83,12 +82,26 @@ To start new AU and VST3 instances with your own sounds, load your bank,
 select a patch and choose **Config → Save Current State as Default**.
 Standalone normally resumes its previous session. Select **On launch: Use
 startup default** to use the same starting bank. Existing projects keep
-their saved sounds. See the [startup guide](docs/startup-defaults.md).
+their saved sounds. See the [startup guide](docs/startup-defaults.md) and
+[opening older projects and recovering saved states](docs/state-compatibility.md).
 
 The end-user installation needs no Python, JUCE SDK or developer tools. Some
 floppy-image operations additionally need a separately installed [FluxEngine](https://github.com/davidgiven/fluxengine) CLI.
 Current development packages are not publicly signed/notarized. See
 [installation, updates and removal](docs/installation.md) for all requirements.
+
+## Audio stability in 0.1.60
+
+The default latency is unchanged. If you hear dropouts, try **Config → Extra
+stability buffer (+1 block)**. Restart audio or reload the plug-in to apply
+the change. The emulator remembers the preference for new instances. It adds
+one maximum host block of latency, about 11.6 ms at 44.1 kHz with 512 frames.
+The plug-in reports the extra delay to the host. Live playing still feels
+that delay. Turn the option off and restart audio to return to normal.
+
+On macOS the render thread requests membership in the host's audio workgroup
+when supplied. See [audio diagnostics](docs/testing.md#endurance-and-real-time-diagnostics)
+for ways to investigate dropouts.
 
 ## Current features and limits
 

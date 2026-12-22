@@ -128,8 +128,85 @@ void floppyShutdownWrites() {
     std::cout << "PASS: floppy shutdown drains edited images and reports exact physical recovery or its failure.\n";
 }
 
+void virtualMediaRecovery() {
+    TemporaryFolder temp;
+    const auto dir=temp.folder;
+    D20Processor p;
+    auto firmware=std::make_shared<d20::Firmware>();
+    firmware->main[0x2080]=0x27; firmware->main[0x2081]=0xfe;
+    firmware->sequencer[0]=0x18; firmware->sequencer[1]=0xfe;
+    check(p.session.submit(d20::HostSession::Action::Load,firmware),"disk setup");
+    done(p,1);
+    FloppyManager manager(p.session,dir.getChildFile("Recovery"));
+    unsigned job=0;
+    const auto finish=[&](bool accepted) {
+        check(accepted,"media job rejected");
+        return waitForMediaJob(manager,++job);
+    };
+    const auto source=dir.getChildFile("Source.img");
+    const auto copy=dir.getChildFile("Copy.img");
+    const auto cli=copyCliFixture(dir,"native-fixture");
+    finish(manager.create(source));
+    check(finish(manager.locate(cli,false)).ready,"native fixture unavailable");
+    check(finish(manager.insert(source)).status.startsWith("Floppy inserted"),"native extraction");
+    const auto folder=dir.getChildFile("Source.img.files");
+    const auto native=folder.getChildFile("ONE.333");
+    const auto archive=dir.getChildFile("archive");
+    check(native.loadFileAsString()=="A" && folder.moveFileTo(archive),"rename companion");
+    check(finish(manager.refresh(source)).status.contains("refreshed") &&
+          native.loadFileAsString()=="A" && archive.getChildFile("ONE.333").loadFileAsString()=="A",
+          "missing companion not recreated independently");
+    const auto original=p.session.savedState()->floppy->image;
+    const auto renamed=folder.getChildFile("TWO.333");
+    check(native.moveFileTo(renamed) && renamed.replaceWithText("B"),"external edit");
+    check(finish(manager.refresh(source,true)).status.contains("write-protected"),"protected refresh accepted");
+    check(p.session.savedState()->floppy->image==original && renamed.loadFileAsString()=="B","protected edit lost");
+    auto changed=*original;
+    changed[501]^=1;
+    check(source.replaceWithData(changed.data(),changed.size()),"external disk change");
+    check(finish(manager.refresh(source)).status.contains("Both the floppy image") &&
+          renamed.loadFileAsString()=="B" && p.session.savedState()->floppy->image==original,
+          "conflicting edits not preserved");
+    check(source.replaceWithData(original->data(),original->size()),"restore image");
+    check(finish(manager.refresh(source)).status.contains("refreshed") && renamed.loadFileAsString()=="B"
+          && !native.exists() && p.session.savedState()->floppy->image->at(501)==42,"rename not imported");
+    const auto mounted=p.session.savedState()->floppy;
+    const auto protectedFile=dir.getChildFile("locked.img");
+    check(protectedFile.replaceWithText("retain") && protectedFile.setReadOnly(true),"read-only target");
+    const auto locked=finish(manager.saveAs(protectedFile));
+    protectedFile.setReadOnly(false);
+    check(locked.saveError.isNotEmpty() && protectedFile.loadFileAsString()=="retain","overwrote protected file");
+    check(finish(manager.saveAs(protectedFile.getChildFile("invalid.img"))).saveError.isNotEmpty()
+          && p.session.savedState()->floppy->link==mounted->link,"invalid destination changed mount");
+#if !JUCE_WINDOWS
+    const auto denied=dir.getChildFile("denied");
+    check(denied.createDirectory().wasOk() && denied.setReadOnly(true),"restrict directory");
+    const auto target=denied.getChildFile("image.img");
+    if (!denied.hasWriteAccess())
+        check(finish(manager.saveAs(target)).saveError.isNotEmpty() && !target.exists(),"permission failure lost");
+    denied.setReadOnly(false);
+#endif
+    const auto stop=dir.getChildFile("disconnect-export");
+    check(stop.replaceWithText("fail"),"arm disconnect");
+    const auto failed=finish(manager.saveAs(copy));
+    juce::MemoryBlock bytes;
+    check(failed.saveError.isNotEmpty() && copy.loadFileAsData(bytes) &&
+          bytes==juce::MemoryBlock(mounted->image->data(),mounted->image->size())
+          && p.session.savedState()->floppy->path==copy.getFullPathName().toStdString()
+          && !dir.getChildFile("Copy.img.files/.floppy-index.xml").exists(),
+          "interrupted companion export lost image or published a false index");
+    check(stop.deleteFile() && finish(manager.refresh(copy)).saveError.isEmpty()
+          && dir.getChildFile("Copy.img.files/TWO.333").loadFileAsString()=="B","retry failed");
+    const auto final=dir.getChildFile("Final.img");
+    check(manager.saveAs(final),"shutdown Save As rejected");
+    manager.stop();
+    juce::MemoryBlock closed;
+    check(final.loadFileAsData(closed) && closed==bytes && manager.view().completed==job+1
+          && manager.view().saveError.isEmpty(),"shutdown did not drain Save As");
+}
+
 void physicalFloppyShutdownPhases() {
-    for (const auto* phase : {"preflight","write","verify","partial"}) {
+    for (const auto* phase : {"preflight","write","verify","partial","offline-preflight","offline-write","offline-verify"}) {
         TemporaryFolder temporary;
         const auto folder = temporary.folder;
         D20Processor processor;
@@ -167,6 +244,18 @@ void physicalFloppyShutdownPhases() {
                   "could not mount captured working image");
         };
         mountCaptured();
+        if (juce::String(phase).startsWith("offline-")) {
+            check(folder.getChildFile(phase).replaceWithText("disconnect"),"disconnect fixture");
+            manager.persist(media);
+            const auto failed=waitForMediaJob(manager,4);
+            juce::MemoryBlock retained,external;
+            check(failed.recoveryPending && failed.recoveryFilename.isNotEmpty()
+                  && recovery.getChildFile(failed.recoveryFilename).loadFileAsData(retained)
+                  && retained==juce::MemoryBlock(edited->data(),edited->size()),"disconnect lost recovery bytes");
+            check(disk.loadFileAsData(external) && external==(juce::String(phase)=="offline-verify"?retained:original),
+                  "disconnect altered unexpected disk bytes");
+            continue;
+        }
         check(folder.getChildFile("block-"+juce::String(phase)).replaceWithText("pause"),"could not block CLI phase");
         manager.persist(media);
         const juce::String job(phase);

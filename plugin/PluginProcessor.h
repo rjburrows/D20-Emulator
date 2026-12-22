@@ -6,6 +6,7 @@
 #include "ToolsManager.h"
 #include "IncomingNotes.h"
 #include "UserDefault.h"
+#include "RenderWorkgroup.h"
 class D20Processor final : public juce::AudioProcessor,private juce::MidiInputCallback, private juce::Timer {
 public:
     explicit D20Processor(juce::File recoveryFolder = {});
@@ -33,9 +34,23 @@ public:
     void getStateInformation(juce::MemoryBlock&) override;
     void setStateInformation(const void*, int) override;
     void restoreState(const void* bytes, int size, const juce::String& fileName);
+    bool saveResume(juce::PropertySet&);
+    std::uint64_t unresolvedState();
+    bool discardState(std::uint64_t confirmedRequest);
     bool defaultReady(const d20::HostSession::View&) const;
     juce::String changeDefault(d20::startup::Action, bool confirmed=false);
     bool loadFolders(const juce::File& firmware, const juce::File& presets);
+    bool requestStabilityBuffer(bool enabled);
+    bool stabilityRequested() const noexcept { return extraRequested.load(); }
+    bool stabilityActive() const noexcept { return extraActive.load(); }
+private:
+    std::atomic<bool> extraRequested{false},extraActive{false};
+#if JUCE_MAC
+    RenderWorkgroup group;
+public:
+    void audioWorkgroupContextChanged(const juce::AudioWorkgroup& next) override { group.publish(next); }
+#endif
+public:
     d20::HostSession session;
     std::shared_ptr<FloppyManager> floppies;
     std::shared_ptr<ToolsManager> tools;
@@ -50,7 +65,15 @@ public:
     IncomingNotes::Keys consumeIncomingNotes() noexcept { return incomingNotes.consume(); }
 private:
     friend struct D20MidiInputTest;
-    // Only DAW serialization uses this lock. Never acquired by audio or emulation.
+    // Host serialization and recovery only. Never acquired by audio or emulation.
+    struct Recovery {
+        std::uint64_t id=0;
+        juce::MemoryBlock original;
+        std::shared_ptr<const d20::SessionState> request;
+    } recovery;
+    std::uint64_t nextRequest=0;
+    bool unresolvedLocked();
+    void writeStateLocked(juce::MemoryBlock&);
     std::mutex stateCacheMutex;
     std::weak_ptr<const d20::SessionState> encodedSnapshot;
     juce::MemoryBlock encodedState;
@@ -86,5 +109,9 @@ private:
 };
 
 namespace d20 {
+bool readStateFile(const juce::File&, juce::MemoryBlock&);
+bool saveResume(juce::AudioProcessor&, juce::PropertySet&);
+bool canReset(juce::AudioProcessor&);
+void restoreResume(juce::AudioProcessor&, const juce::String&);
 void loadStandaloneStateFile(juce::AudioProcessor&, const juce::MemoryBlock&, const juce::File&);
 }

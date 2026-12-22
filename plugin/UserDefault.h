@@ -10,6 +10,8 @@ enum class Action { save, restore, enable, disable, clear };
 juce::String confirmation(Action,bool exists);
 juce::File folder();
 juce::File path();
+bool stabilityBuffer();
+bool setStabilityBuffer(bool);
 bool resumeOnLaunch();
 bool setResumeOnLaunch(bool);
 DefaultInfo read(const juce::File&, SessionState&);

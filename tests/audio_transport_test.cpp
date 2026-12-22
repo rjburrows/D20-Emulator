@@ -1,5 +1,6 @@
 #include "battery_snapshots.h"
 #include "audio_diagnostics.h"
+#include "underrun_trace.h"
 #include "midi_stream.h"
 #include "sample_clock.h"
 #include "audio_transport.h"
@@ -130,6 +131,55 @@ void release59Checks() {
         stats.record(result,i<244 ? 100 : i<254 ? 300 : 1100,0,1+1000*i,48,48000,true);
     check(result.p95Micros==100 && result.p99Micros==300 && result.lateBlocks==2
           && !result.peakCallbackJitter,"real-time render distribution");
+    stats.record(result,50,0,260001,48,48000,true);
+    stats.record(result,50,0,260002,48,48000,true);
+    check(result.lateCallbacks==1 && result.catchUpCallbacks==1,"callback gaps not distinguished");
+    check(d20::audioPipelineLatency(44100,512,false,true)==2560
+          && d20::audioPipelineLatency(96000,1024,false,true)==3072
+          && d20::audioPipelineLatency(48000,256,true,true)==736,"additional block calculation");
+    d20::UnderrunTrace trace;
+    d20::AudioDescriptor block;
+    block.stream=7; block.generation=1; block.samples=512; block.queuedMicros=100;
+    d20::LossReport report;
+    trace.record(block,70,130,80,report);
+    check(trace.notify({1,6,0,140,256}) && trace.notify({1,7,256,160,256}),"loss queue");
+    block.sampleStart=512;
+    trace.record(block,0,0,0,report);
+    const auto& loss=report.recent[0];
+    check(report.count==1 && loss.matched && loss.wallUs==130 && loss.cpuUs==80
+          && loss.budgetUs==60 && loss.waitUs==70 && loss.missing==256,"late render attribution");
+    for (unsigned i=0;i<64;++i) check(trace.notify({1,7,1024,180,1}),"loss trace early overflow");
+    check(!trace.notify({1,7,1024,180,1}),"unbounded trace");
+    for (unsigned n=0;n<16;++n) {
+        block.sampleStart+=512;
+        trace.record(block,1,2,3,report);
+        check(report.count==1+4*(n+1),"diagnostic drain exceeded or missed its budget");
+    }
+    check(trace.notify({1,7,0,200,1}),"overflow did not recover");
+    for(unsigned n=0;n<300;++n) {
+        block.sampleStart+=512;
+        trace.record(block,1,2,3,report);
+    }
+    check(trace.notify({1,7,0,200,2}),"expired notice");
+    for(unsigned n=0;n<7;++n)
+        check(trace.notify({1,7,block.sampleStart+n,200,10+n}),"wrap notice");
+    for(unsigned n=0;n<2;++n) {
+        block.sampleStart+=512;
+        trace.record(block,1,2,3,report);
+    }
+    check(report.count==74 && !report.recent[66%8].matched,"expired render matched a reused slot");
+    for(unsigned n=0;n<7;++n) {
+        const auto& entry=report.recent[(67+n)%8];
+        check(entry.matched && entry.missing==10+n,"wrapped detail out of order");
+    }
+    check(trace.notify({1,7,block.sampleStart+2048,200,77}),"future loss");
+    trace.record(block,1,2,3,report);
+    check(report.count==74,"future loss prematurely matched");
+    ++block.generation;
+    block.sampleStart=0;
+    check(trace.notify({2,7,0,200,5}),"new generation notice");
+    trace.record(block,10,20,30,report);
+    check(report.count==75 && report.recent[74%8].wallUs==20,"stale loss crossed restart");
     d20::BatterySnapshots pool;
     d20::BatteryRam ram{};
     std::vector<std::shared_ptr<const d20::BatteryRam>> held;

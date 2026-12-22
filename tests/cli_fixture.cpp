@@ -51,6 +51,10 @@ int main(int argc,char** argv) {
             }
             std::ofstream(commandLog, std::ios::app) << mode << '\n';
             const auto phase = write ? "write" : earlier.empty() ? "preflight" : "verify";
+            if (std::filesystem::exists(folder / (std::string("offline-") + phase))) {
+                std::cerr<<"Drive disconnected";
+                return 8;
+            }
             if (std::filesystem::exists(folder / (std::string("block-") + phase)))
                 std::this_thread::sleep_for(std::chrono::seconds(12));
             std::error_code error;
@@ -80,6 +84,32 @@ int main(int argc,char** argv) {
     if(mode=="large"||mode=="excess") {
         const std::string data(mode=="large"?131072:1048577,'X');
         std::cout.write(data.data(),std::streamsize(data.size()));return 0;
+    }
+    // One native file encoded by a sentinel in a disposable test image.
+    const auto executable=std::filesystem::path(argv[0]);
+    if (executable.stem()=="native-fixture" && argc>=6 && std::string(argv[4])=="-i") {
+        std::fstream image(argv[5],std::ios::in|std::ios::out|std::ios::binary);
+        if (!image) return 3;
+        image.seekg(501);
+        const bool renamed=image.get()==42;
+        if (mode=="ls") {
+            std::cout<<(renamed?"TWO":"ONE")<<".333 1\n(1 files, 1 bytes)\n";
+            return 0;
+        }
+        if (mode=="getfile" && argc==10) {
+            if (std::filesystem::exists(executable.parent_path()/"disconnect-export")) return 8;
+            return std::ofstream(argv[9],std::ios::binary).put(renamed?'B':'A') ? 0 : 4;
+        }
+        if (mode=="rm" && argc==8 && std::string(argv[7])=="ONE.333") {
+            image.seekp(501).put(41);
+            return image ? 0 : 4;
+        }
+        if (mode=="putfile" && argc==10 && image.seekg(501).get()==41 &&
+            std::string(argv[9])=="TWO.333" && std::ifstream(argv[7]).get()=='B') {
+            image.seekp(501).put(42);
+            return image ? 0 : 4;
+        }
+        return 6;
     }
     if(mode=="ls" && argc==6) {
         const int scenario=std::ifstream(argv[5],std::ios::binary).get();

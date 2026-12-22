@@ -144,6 +144,34 @@ D20Editor::D20Editor(D20Processor& p) : AudioProcessorEditor(p), d20Processor(p)
     addAndMakeVisible(floppyStatus);floppyStatus.setColour(juce::Label::textColourId,juce::Colour(0xff87c5b5));
     status.setComponentID("panel.status");
     addAndMakeVisible(status);
+    settings->page(0).addChildComponent(discardRecovery);
+    discardRecovery.setComponentID("config.discardRecovery");
+    discardRecovery.onClick=[this] {
+        const auto request=d20Processor.unresolvedState();
+        if (!request || confirming) return;
+        confirming=true;
+        juce::Component::SafePointer<D20Editor> safe(this);
+        juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::WarningIcon,
+            "Discard unresolved state?",
+            "Future saves will use the current instrument. Keep a backup of the original project or settings before continuing.",
+            "Discard","Cancel",settings.get(),juce::ModalCallbackFunction::create([safe,request](int result) {
+                if (!safe) return;
+                safe->confirming=false;
+                if (result && !safe->d20Processor.discardState(request))
+                    safe->loadError="The restore changed or is busy. Check Config again.";
+                safe->refreshEditor();
+            }));
+    };
+    settings->page(0).addAndMakeVisible(extraBlock);
+    extraBlock.setComponentID("config.extraBlock");
+    extraBlock.setTooltip("Adds one host block of latency. Applies on the next audio initialization and to new instances. Restart the app or reload the plug-in.");
+    extraBlock.setToggleState(d20Processor.stabilityRequested(),juce::dontSendNotification);
+    extraBlock.onClick=[this] {
+        if (!d20Processor.requestStabilityBuffer(extraBlock.getToggleState())) {
+            extraBlock.setToggleState(d20Processor.stabilityRequested(),juce::dontSendNotification);
+            loadError="Could not save audio buffer preference";
+        }
+    };
     settings->page(0).addAndMakeVisible(copyDiagnostics);copyDiagnostics.onClick=[this]{const auto input=d20Processor.session.view().sysexInput;juce::SystemClipboard::copyTextToClipboard(juce::String("D-20 Emulator ")+JucePlugin_VersionString+"\n"+juce::SystemStats::getOperatingSystemName()+"\n"+diagnostics.getText()+"\n"+audioDiagnostics(d20Processor.session.view())+"\n"+status.getText()+"\n"+juce::String(current.romDefaultsMessage)+"\n"+configPaths.getText()+"\nSysEx input: received="+juce::String(input.received)+" UART="+juce::String(input.sent)+" rejected="+juce::String(input.rejected)+" queued="+juce::String(input.queuedFrames)+" bytes="+juce::String(input.queuedBytes)+" peak="+juce::String(input.highWaterBytes)+" checksum="+juce::String(input.checksumErrors)+" framing="+juce::String(input.framingErrors)+" overflow="+juce::String(input.overflowErrors)+" receiver="+juce::String(input.firmwareErrors)+" safePacing="+juce::String(int(input.safePacing))+"\n"+juce::String(input.error));};
     settings->page(0).addAndMakeVisible(cancelRom);cancelRom.setComponentID("rom.cancel");cancelRom.onClick=[this]{d20Processor.session.cancelRomLoad();};
     addAndMakeVisible(panel);
@@ -158,6 +186,7 @@ D20Editor::D20Editor(D20Processor& p) : AudioProcessorEditor(p), d20Processor(p)
     };
     boot.onClick = [send] { send(d20::HostSession::Action::ColdReset); };
     warm.onClick = [send] { send(d20::HostSession::Action::WarmReset); };
+    panel.onFloppyButton = [this] { clickDriveButton(); };
     panel.onFloppyContextMenu = [this](auto position) { showFloppyContextMenu(position); };
     panel.onKeyboard=[this](unsigned note,bool down){return d20Processor.session.keyboardKey(note,down);};
     panel.onHold=[this](unsigned row,unsigned column,bool down) {
@@ -259,9 +288,23 @@ juce::String D20Editor::audioDiagnostics(const d20::HostSession::View& view) con
     const juce::String scheduling = view.audioScheduling == Scheduling::WindowsAudio ? "MMCSS Audio"
         : view.audioScheduling == Scheduling::Unavailable ? "MMCSS unavailable (normal scheduling)"
         : "MMCSS not requested";
+#elif JUCE_MAC
+    const juce::String scheduling=view.audioScheduling==d20::HostSession::AudioScheduling::MacWorkgroupRequested
+        ? "macOS host workgroup requested" : "macOS default scheduling";
 #else
     const juce::String scheduling;
 #endif
+    juce::String losses;
+    const auto& trace=view.losses;
+    const auto count=std::min<unsigned>(trace.count,unsigned(trace.recent.size()));
+    for (unsigned i=0;i<count;++i) {
+        const auto& loss=trace.recent[(trace.count-count+i)%trace.recent.size()];
+        losses << "\nMissing " << int(loss.missing) << " frames at sample " << juce::String(loss.sample);
+        if (loss.matched)
+            losses << " | available/queue/render/CPU us " << int(loss.budgetUs) << "/"
+                   << int(loss.waitUs) << "/" << int(loss.wallUs) << "/" << int(loss.cpuUs);
+        else losses << " | render history unavailable";
+    }
     const auto& rejects = d20Processor.midiRejections();
     return "Audio: " + juce::String(view.audioSampleRate) + " Hz / " + juce::String(view.audioBlockFrames)
         + " frames | Pipeline: " + juce::String(d20Processor.pipelineLatencySamples())
@@ -277,6 +320,8 @@ juce::String D20Editor::audioDiagnostics(const d20::HostSession::View& view) con
         + juce::String(view.streamRecoveries) + " recoveries"
         + "\nRender p95/p99 (us): " + juce::String(view.timings.p95Micros) + "/" + juce::String(view.timings.p99Micros)
         + " | Peak callback jitter (us): " + juce::String(view.timings.peakCallbackJitter)
+        + " | Late/short callbacks: " + juce::String(view.timings.lateCallbacks) + "/" + juce::String(view.timings.catchUpCallbacks)
+        + " | Trace overflows: " + juce::String(view.traceOverflows)
         + " | Over budget: " + juce::String(view.timings.lateBlocks)
         + (view.timings.workerStalled ? " | Audio worker stalled. Restart audio." : "")
         + "\nRecovered MIDI releases (instance): " + juce::String(view.recoveredReleases)
@@ -286,7 +331,8 @@ juce::String D20Editor::audioDiagnostics(const d20::HostSession::View& view) con
         + ", output " + juce::String(rejects.output.load())
         + ", direct " + juce::String(rejects.direct.load())
         + (view.lastAudioError.empty() ? juce::String{} : "\nLast audio error: " + juce::String(view.lastAudioError))
-        + (scheduling.isEmpty() ? juce::String{} : "\nWindows audio scheduling: " + scheduling);
+        + (scheduling.isEmpty() ? juce::String{} : "\nAudio scheduling: " + scheduling)
+        + losses;
 }
 void D20Editor::choose(bool preset) {
     // Avoid native host-sheet interactions while the reported intermittent
@@ -385,13 +431,54 @@ void D20Editor::showFloppyContextMenu(juce::Point<int> screenPosition) {
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&panel)
         .withTargetScreenArea({screenPosition.x, screenPosition.y, 1, 1}));
 }
-void D20Editor::floppyFile(unsigned operation){
+D20Editor::DriveAction D20Editor::driveAction() const {
+    const auto drive=d20Processor.floppies->view();
+    const auto state=d20Processor.session.view();
+    if (drive.physicalDrive>=0 || drive.busy || drive.recoveryPending || state.busy
+        || state.machine.floppyBusy || state.physicalFloppyWrite) return DriveAction::none;
+    const auto media=d20Processor.session.savedState()->floppy;
+    if (media) return media->link && media->link->physicalDrive>=0 ? DriveAction::none : DriveAction::eject;
+    return state.loaded ? DriveAction::insert : DriveAction::none;
+}
+
+std::function<void(int)> D20Editor::ejectResponse(const d20::FloppyState& expected) {
+    return [safe=juce::Component::SafePointer<D20Editor>(this),expected](int result) {
+        if (!safe) return;
+        safe->confirming=false;
+        if (!result || safe->driveAction()!=DriveAction::eject) return;
+        const auto media=safe->d20Processor.session.savedState()->floppy;
+        if (media && media->image==expected.image && media->link==expected.link && media->path==expected.path)
+            safe->ejectFloppy.onClick();
+    };
+}
+
+void D20Editor::clickDriveButton() {
+    if (pickerActive || confirming || settings->isVisible() || toolsDialog->isVisible()) return;
+    const auto action=driveAction();
+    if (action==DriveAction::none) return;
+    panel.releaseHeldButtons();
+    if (action==DriveAction::insert) {
+        floppyFile(2,true);
+        return;
+    }
+    const auto media=d20Processor.session.savedState()->floppy;
+    if (!media) return;
+    auto name=juce::String::fromUTF8(media->path.c_str()).replaceCharacter('\\','/').fromLastOccurrenceOf("/",false,false);
+    if (name.isEmpty()) name="the project snapshot";
+    confirming=true;
+    juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::QuestionIcon,"Eject Floppy",
+        "Eject "+name+"?","Eject","Cancel",this,juce::ModalCallbackFunction::create(ejectResponse(*media)));
+}
+
+void D20Editor::floppyFile(unsigned operation,bool emptyOnly){
     const char* titles[]={"Specify FluxEngine CLI executable or installation folder","Create Floppy","Insert Floppy","Save Floppy As","Get native floppy files into folder","Put native file onto floppy"};
     const auto flux=operation==0 ? d20Processor.floppies->view() : FloppyManager::View{};
     const auto hint=flux.executable.isNotEmpty()?flux.executable:flux.rememberedLocation;
     if(!beginPicker(titles[operation],hint.isNotEmpty()?juce::File(hint):juce::File{},operation==0?"*":operation==5?"*.111;*.222;*.333;*.444":"*.img"))return;
     const int flags=operation==1||operation==3?juce::FileBrowserComponent::saveMode|juce::FileBrowserComponent::canSelectFiles:juce::FileBrowserComponent::openMode|(operation==4?juce::FileBrowserComponent::canSelectDirectories:operation==0?juce::FileBrowserComponent::canSelectFiles|juce::FileBrowserComponent::canSelectDirectories:juce::FileBrowserComponent::canSelectFiles);
-    juce::Component::SafePointer<D20Editor> safe(this);launchPicker(flags,[safe,operation](const juce::File& file){if(!safe)return;auto& manager=*safe->d20Processor.floppies;bool accepted=false;
+    juce::Component::SafePointer<D20Editor> safe(this);launchPicker(flags,[safe,operation,emptyOnly](const juce::File& file){
+        if(!safe || (emptyOnly && safe->driveAction()!=DriveAction::insert)) return;
+        auto& manager=*safe->d20Processor.floppies;bool accepted=false;
         switch(operation){case 0:accepted=manager.locate(file);break;case 1:accepted=manager.create(file.withFileExtension("img"));break;case 2:accepted=manager.insert(file);break;case 3:accepted=manager.saveAs(file.withFileExtension("img"));break;case 4:accepted=manager.exportFiles(file);break;case 5:accepted=manager.putFile(file);break;}
         safe->loadError=accepted?juce::String{}:"Floppy command could not be queued";safe->userChangePending=accepted;
     });
@@ -527,6 +614,8 @@ void D20Editor::resized() {
     sectionLabels[2].setBounds(0,172,692,20);
     boot.setBounds(0,198,161,32);warm.setBounds(177,198,161,32);cancelRom.setBounds(354,198,161,32);copyDiagnostics.setBounds(531,198,161,32);
     diagnostics.setBounds(0,238,692,30);
+    discardRecovery.setBounds(452,276,240,32);
+    extraBlock.setBounds(0,276,448,32);
     sectionLabels[3].setBounds(0,0,692,20);sysexIn.setBounds(0,26,692,34);sysexOut.setBounds(0,70,692,34);safeSysexPacing.setBounds(0,110,692,30);sysexHelp.setBounds(0,144,692,34);
     sectionLabels[4].setBounds(0,180,692,20);importSysex.setBounds(0,208,180,32);exportSysex.setBounds(192,208,180,32);clearCapture.setBounds(384,208,180,32);resetSysexInput.setBounds(576,208,116,32);captureStatus.setBounds(0,248,692,30);sysexInputStatus.setBounds(0,284,692,34);
     sectionLabels[5].setBounds(0,0,300,20);

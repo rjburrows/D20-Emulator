@@ -202,6 +202,22 @@ void native(const juce::File& firmware,const juce::File& presets) {
     auto unavailable=d20::encodeState(lost);
     host->setStateInformation(unavailable.getData(),int(unavailable.getSize()));
     check(!done(*host,2).loaded && host->session.savedState()->firmwareFolder==lost.firmwareFolder,"failed project lost");
+    juce::MemoryBlock retained;
+    host->getStateInformation(retained);
+    check(host->unresolvedState() && retained==unavailable,"unresolved host data lost");
+    check(host->loadFolders(juce::File(saved->firmwareFolder),juce::File(saved->presetFolder)),"relink not queued");
+    check(done(*host,3).loaded && !host->unresolvedState() &&
+          host->session.savedState()->edits->bytes==saved->edits->bytes,"relink lost temporary edits");
+    const auto workingFile=fresh->session.savedState();
+    fresh->restoreState(unavailable.getData(),int(unavailable.getSize()),"Missing.d20state");
+    const auto afterFailure=done(*fresh,2);
+    check(afterFailure.loaded && !afterFailure.romLoadError.empty() &&
+          fresh->session.savedState()->battery==workingFile->battery &&
+          fresh->session.savedState()->edits==workingFile->edits &&
+          afterFailure.masterVolume==workingFile->masterVolume,"failed import replaced live instrument");
+    check(fresh->unresolvedState() && fresh->loadFolders(firmware,presets),"manual relink rejected");
+    check(done(*fresh,3).loaded && !fresh->unresolvedState() &&
+          fresh->session.savedState()->edits->bytes==saved->edits->bytes,"manual relink lost edits");
     change(*au,Action::disable);
     auto initialized=make(Host::wrapperType_Standalone);
     restore(*initialized);

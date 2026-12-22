@@ -1,6 +1,30 @@
 # C++ test coverage measurements
 
-## Latest measurement — 0.1.55
+## Latest measurement — 0.1.60 local testing
+
+Apple LLVM on macOS measured the same 67 project-owned runtime files before
+and after adding the recovery and envelope regressions. The public suite
+passed 32 tests. The firmware MIDI test ran separately with private ROMs.
+The combined measurement includes that test and the ROM-backed processor run.
+
+| Phase | Lines | Regions | Functions | Branches |
+| --- | ---: | ---: | ---: | ---: |
+| Public before | 78.35% | 76.81% | 78.54% | 65.57% |
+| Public after | 81.18% | 78.41% | 80.25% | 67.36% |
+| Combined before | 86.73% | 85.93% | 85.62% | 75.18% |
+| Combined after | 89.18% | 87.30% | 86.99% | 76.81% |
+
+Combined coverage rose from 6,543 to 6,728 of 7,544 lines. FloppyManager.cpp
+branch coverage increased from 46.6% to 67.6% and underrun_trace.h from
+65.4% to 92.3%. Timing-dependent branches can vary between runs.
+
+The new [TVA and recovery tests](testing.md#0160-recovery-and-envelope-regressions)
+exercise real envelope code with synthetic data. Third-party code remains
+outside the coverage percentages. Scheduling and drive fixtures simulate
+the host and hardware. Windows, live CoreMIDI, real FluxEngine and physical
+instrument validation remain separate.
+
+## Historical measurement — 0.1.55
 
 Measured 2026-12-08 Pacific time with Apple LLVM on macOS. Both runs cover the
 same 52 project-owned runtime files in `src/` and `plugin/`.

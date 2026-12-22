@@ -1,8 +1,14 @@
 #include "PluginEditor.h"
 void D20Editor::refreshConfig(const FloppyManager::View& floppy) {
+    const bool pending=d20Processor.stabilityActive()!=d20Processor.stabilityRequested();
+    extraBlock.setButtonText(pending ? "Extra stability buffer (+1 block) — restart audio to apply"
+                                     : "Extra stability buffer (+1 block)");
     if (!defaultsVisible) refreshDefaults();
     const bool available=!confirming && !current.busy && !pickerActive;
-    const bool ready=available && current.loaded && d20Processor.defaultReady(current)
+    const bool protectedState=d20Processor.unresolvedState()!=0;
+    discardRecovery.setVisible(protectedState && !current.busy);
+    discardRecovery.setEnabled(available);
+    const bool ready=available && !protectedState && current.loaded && d20Processor.defaultReady(current)
                      && !floppy.busy && !current.machine.floppyBusy && !current.physicalFloppyWrite;
     startupMode.setEnabled(available && defaultState.valid);
     saveDefault.setEnabled(ready);
@@ -16,7 +22,9 @@ void D20Editor::refreshConfig(const FloppyManager::View& floppy) {
     configPaths.setTooltip(configPaths.getText());
     diagnostics.setText(juce::String("Build ")+JucePlugin_VersionString+"   MIDI: "+juce::String(current.machine.midiRxReads)+"   Lost blocks: "+juce::String(current.droppedBlocks)+"   Underrun frames: "+juce::String(current.underrunFrames)+"\nRejected MIDI: "+juce::String(d20Processor.rejectedMidiCount())+"   Wire rejects: "+juce::String(current.droppedMidi)+"   MIDI output errors: "+juce::String(current.midiOutputErrors),juce::dontSendNotification);
     diagnostics.setTooltip(diagnostics.getText()+"\n"+audioDiagnostics(current));
-    if (current.restoringState || current.romLoading)
+    if (protectedState && !current.busy)
+        settings->setMessage(status.getText()+" | Restore unresolved. Relink ROMs or open the original version.");
+    else if (current.restoringState || current.romLoading)
         settings->setMessage(status.getText() + " Cancel stops waiting for ROM files.");
     else
         settings->setMessage(current.romDefaultsMessage.empty() || !current.romLoadError.empty()

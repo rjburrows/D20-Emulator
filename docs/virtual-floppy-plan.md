@@ -10,6 +10,12 @@ collapsed. The front-panel status reflects what is mounted. It shows
 **Floppy Inserted : drive:0 via capture.img** (or **drive:1**) for a captured physical disk.
 The Floppy page shows operation progress and errors.
 
+In virtual mode, click anywhere in the disk slot or on the eject button
+to choose an `.img` when the drive is empty or confirm ejection when
+a disk is inserted. Cancel leaves the drive unchanged. The shortcut is
+inactive during disk operations and in physical mode. Right-click
+anywhere on the tray, slot or eject button for the full menu.
+
 ## Floppy commands
 
 | Command | Requires FluxEngine? | What it does |

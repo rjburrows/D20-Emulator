@@ -1,6 +1,6 @@
 # Development plan
 
-**Current build: 0.1.59, experimental preview.** This document retains chronological checkpoints;
+**Current build: 0.1.60, experimental preview.** This document retains chronological checkpoints;
 older “pending” statements apply to their named versions. Current contracts,
 review findings and memory/function cross-references are in
 [the validation audit](validation-audit.md). AU on macOS is also a release target.
@@ -1812,3 +1812,37 @@ setup, status messages and recovery. See the
 - Physical floppy recovery images are read back before success is reported. Another write cannot replace pending recovery data.
 - Config diagnostics include callback timing and render percentiles. The worker, settings pages and floppy operations have separate helpers. The macOS standalone app uses the native menu for options.
 - See [testing](testing.md) for endurance checks and [public preview downloads](https://github.com/rjburrows/D20-Emulator/releases/tag/v0.1.59) for the installers.
+
+## Audio scheduling and underrun diagnostics (0.1.60, experimental preview)
+
+- Preserve default latency and offer one additional host block in Config.
+  The next audio preparation applies the preference and reports the new delay.
+- Request the host's macOS audio workgroup during real-time rendering when
+  available. Keep the existing scheduling fallback and Windows MMCSS path.
+- Correlate missing output with bounded render history and worker CPU time.
+- Separate ordinary endurance pacing from deliberate catch-up bursts.
+  See [timing tests](testing.md#endurance-and-real-time-diagnostics).
+
+### Saved-state compatibility
+
+- Freeze synthetic inputs for the battery-only and temporary-edit writers.
+  Retain D20Session v1, shared default envelopes and the published plug-in IDs.
+- Preserve bounded project bytes until the matching restore succeeds.
+  Protect automatic resume and support explicit retry or confirmed discard.
+- Boot a manual file candidate separately so failed imports retain live sound.
+- Require state and bundle tests before both installer builds. See
+  [state recovery and release checks](state-compatibility.md).
+
+### Regression coverage
+
+Added simulated disk failures, concurrent project recovery, MIDI suspension
+and buffer restart checks, plus a ROM-free TVA envelope test. The existing
+renderer and default latency are unchanged by these tests. See the
+[coverage measurements](test-coverage.md).
+
+### Virtual floppy shortcut
+
+Click the slot or eject button to select an image for an empty virtual drive
+or confirm ejection of the mounted image. Right-click still opens the full
+menu. See [floppy operation](virtual-floppy-plan.md) and the
+[0.1.60 downloads](https://github.com/rjburrows/D20-Emulator/releases/tag/v0.1.60).

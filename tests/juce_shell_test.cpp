@@ -23,6 +23,12 @@
 #include <stdexcept>
 
 struct D20DialogTest {
+    static bool insertShortcut(D20Editor& editor) {return editor.driveAction()==D20Editor::DriveAction::insert;}
+    static bool disabledShortcut(D20Editor& editor) {return editor.driveAction()==D20Editor::DriveAction::none;}
+    static auto ejectShortcut(D20Editor& editor) {
+        if (editor.driveAction()!=D20Editor::DriveAction::eject) throw std::runtime_error("wrong eject action");
+        return editor.ejectResponse(*editor.d20Processor.session.savedState()->floppy);
+    }
     static auto response(D20Editor& editor,d20::startup::Action action) {
         return editor.defaultResponse(action,true);
     }
@@ -565,8 +571,15 @@ void floppyStatusAcrossWrappers() {
         check(frontStatus->getText() == "Floppy Inserted : Tray test.img", "front panel appended mount history");
         auto* eject = dynamic_cast<juce::TextButton*>(dialog->page(2).findChildWithID("floppy.eject"));
         check(eject && eject->isEnabled(), "mounted floppy cannot be ejected in the editor");
-        eject->onClick();
+        auto& ui=dynamic_cast<D20Editor&>(*editor);
+        D20DialogTest::ejectShortcut(ui)(0);
+        check(processor.session.savedState()->floppy.has_value(),"cancel ejected floppy");
+        auto stale=D20DialogTest::ejectShortcut(ui);
+        D20DialogTest::ejectShortcut(ui)(1);
         check(waitForMediaJob(manager, 3).status.isEmpty(), "eject retained a previous worker message");
+        check(D20DialogTest::insertShortcut(ui),"empty drive did not offer insert");
+        stale(1);
+        check(!manager.view().busy,"stale eject queued");
         show();
         check(frontStatus->getText() == "No Floppy Inserted" && message->getText().isEmpty() && !eject->isEnabled(),
               "ejected floppy retained its previous filename, footer or active controls");
@@ -579,6 +592,7 @@ void floppyStatusAcrossWrappers() {
             check(processor.session.insertFloppy({bytes, name.toStdString(), true, true, link}, nullptr, &mounted)
                   && mounted.wait_for(std::chrono::seconds(5)) == std::future_status::ready && mounted.get().empty(),
                   "physical floppy status fixture mount failed");
+            check(D20DialogTest::disabledShortcut(ui),"physical disk offered virtual shortcut");
             show();
             check(frontStatus->getText() == "Floppy Inserted : " + name + " via physical-capture.img",
                   "incorrect physical capture status");
@@ -587,7 +601,8 @@ void floppyStatusAcrossWrappers() {
 }
 void floppyContextGesture() {
     FrontPanel panel;
-    unsigned opened = 0;
+    unsigned opened = 0, shortcuts = 0;
+    panel.onFloppyButton=[&]{++shortcuts;};
     panel.onFloppyContextMenu = [&](auto) { ++opened; };
     const auto click = [&](juce::Point<float> position, int modifier) {
         const auto now = juce::Time::getCurrentTime();
@@ -599,13 +614,23 @@ void floppyContextGesture() {
         panel.setSize(1260, keyboardVisible ? 420 : 280);
         panel.setKeyboardVisible(keyboardVisible);
         const auto before = opened;
-        click({90, 245}, juce::ModifierKeys::leftButtonModifier);
+        const auto prior = shortcuts;
+        click({133,252},juce::ModifierKeys::leftButtonModifier);
+        click({42,251},juce::ModifierKeys::leftButtonModifier);
+        click({90,150},juce::ModifierKeys::leftButtonModifier);
+        check(shortcuts==prior+1,"eject button hit area incorrect");
+        click({34,238},juce::ModifierKeys::leftButtonModifier);
+        click({90,245},juce::ModifierKeys::leftButtonModifier);
+        click({150,246},juce::ModifierKeys::leftButtonModifier);
+        check(shortcuts==prior+4,"slot shortcut missed an edge or center");
         click({175, 150}, juce::ModifierKeys::rightButtonModifier);
         check(opened == before, "context menu opened outside a drive right-click");
         click({90, 245}, juce::ModifierKeys::rightButtonModifier);
         click({90, 150}, juce::ModifierKeys::rightButtonModifier);
         click({28, 12}, juce::ModifierKeys::rightButtonModifier);
-        check(opened == before + 3, "tray and drive right-click failed with keyboard visible or collapsed");
+        click({133,252},juce::ModifierKeys::rightButtonModifier);
+        check(shortcuts==prior+4,"right-click also triggered eject");
+        check(opened == before + 4, "tray and drive right-click failed with keyboard visible or collapsed");
     }
 }
 void holdGestures() {
@@ -773,6 +798,7 @@ void settingsNavigation(D20Processor& processor,const juce::File& screenshot={})
           dialog->page(2).findChildWithID("floppy.locate") &&
           dialog->page(2).findChildWithID("floppy.fluxStatus"),
           "FluxEngine setup belongs on the Floppy page");
+    check(dialog->page(0).findChildWithID("config.extraBlock"),"missing stability preference");
     const char* ids[]={"menu.config","menu.sysex","menu.floppy"};
     for(unsigned i=0;i<3;++i){
         auto* button=dynamic_cast<juce::TextButton*>(editor->findChildWithID(ids[i]));check(button&&button->onClick,"missing settings menu");button->onClick();
@@ -864,6 +890,8 @@ void callback(D20Processor& processor) {
 }
 }
 #include "panel_perf_test.h"
+#include "state_compatibility.h"
+#include "callback_timing_test.h"
 #include "processor_stress_test.h"
 #if JUCE_MAC
 void checkHostedClick();
@@ -879,6 +907,14 @@ int main(int argc, char** argv) {
 #else
         setenv("D20_TEST_ROM_LOCATIONS",settingsFile.toRawUTF8(),1);
 #endif
+        if (argc==3 && std::string_view(argv[1])=="--compatibility") {
+            compatibility::run(juce::File(juce::String::fromUTF8(argv[2])));
+            return 0;
+        }
+        if (argc==4 && std::string_view(argv[1])=="--callback-timing") {
+            callbackMatrix(juce::File(argv[2]),juce::File(argv[3]));
+            return 0;
+        }
         if (argc==4 && std::string_view(argv[1])=="--endurance") {
             processorEndurance(juce::File(argv[2]),juce::File(argv[3]));
             return 0;
@@ -930,6 +966,7 @@ int main(int argc, char** argv) {
             defaultTests::regressions();
             return 0;
         }
+        stabilityPreferenceTest();
         defaultTests::storage();
         if (argc==4 && std::string_view(argv[1])=="--user-default") {
             defaultTests::native(juce::File(argv[2]),juce::File(argv[3]));
@@ -942,7 +979,7 @@ int main(int argc, char** argv) {
         check(first.getName() == "D-20 Emulator" && first.hasEditor(), "incorrect product identity/editor flag");
         check(first.getTotalNumInputChannels() == 0 && first.getTotalNumOutputChannels() == 2, "unexpected processor buses");
         callback(first); callback(second);
-        explicitFluxEngineSelection();boundedHostMidiOutput();hostMidiOutputAcrossCallbacks();pendingRomLoads();floppyShutdownWrites();physicalFloppyShutdownPhases();backgroundMidiImportCancellation();floppyStatusAcrossWrappers();floppyContextGesture();holdGestures();keyboardFeedback();panelRepaintCases();
+        explicitFluxEngineSelection();boundedHostMidiOutput();hostMidiOutputAcrossCallbacks();pendingRomLoads();floppyShutdownWrites();virtualMediaRecovery();physicalFloppyShutdownPhases();backgroundMidiImportCancellation();floppyStatusAcrossWrappers();floppyContextGesture();holdGestures();keyboardFeedback();panelRepaintCases();
         versionFooter();editorLifecycle(first); editorLifecycle(second);const auto toolsScreenshot=juce::SystemStats::getEnvironmentVariable("D20_TEST_TOOLS_SCREENSHOT",{});settingsNavigation(first,toolsScreenshot.isEmpty()?juce::File{}:juce::File(toolsScreenshot));
         juce::MemoryBlock empty;
         first.getStateInformation(empty);

@@ -9,13 +9,14 @@ from datetime import datetime, timezone
 import json
 import hashlib
 import os
+import platform
 from pathlib import Path
 import shutil
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC_TARGETS = [
-    'd20_tools_test', 'd20_rom_load_safety_test', 'd20_floppy_test',
+    'd20_tva_test', 'd20_tools_test', 'd20_rom_load_safety_test', 'd20_floppy_test',
     'd20_machine_test', 'd20_host_session_test', 'd20_audio_transport_test',
     'd20_midi_stream_test', 'd20_sysex_input_test', 'd20_voice_bridge_test', 'd20_la32_preview_test',
     'd20_panel_leds_test', 'd20_panel_controls_test', 'd20_part_bridge_test',
@@ -134,7 +135,10 @@ def main():
         if args.juce_source:
             command += [f'-DD20_JUCE_SOURCE_DIR={args.juce_source.resolve()}']
         run(command, output=build / 'configure.log')
-        run(['cmake', '--build', build, '--target', *PUBLIC_TARGETS, '-j', args.jobs], output=build / 'build.log')
+        # The identity test reads generated bundle metadata, including on clean builds.
+        bundles = {'Darwin': ['D20Emulator_AU', 'D20Emulator_VST3'],
+                   'Windows': ['D20Emulator_VST3']}.get(platform.system(), [])
+        run(['cmake', '--build', build, '--target', *PUBLIC_TARGETS, *bundles, '-j', args.jobs], output=build / 'build.log')
     frozen = sources()
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S') + f'-{os.getpid()}'
     unit = build / 'profiles' / stamp / 'unit'

@@ -67,6 +67,21 @@ bool WorkerWake::wait(std::optional<std::chrono::milliseconds> timeout) {
 }
 
 namespace {
+// Per-thread CPU excludes descheduling. Windows accounting is quantised.
+std::uint64_t workerCpuMicros() noexcept {
+#if defined(_WIN32)
+    FILETIME created,exited,kernel,user;
+    if (!GetThreadTimes(GetCurrentThread(),&created,&exited,&kernel,&user)) return 0;
+    const auto ticks=[](FILETIME t) {return (std::uint64_t(t.dwHighDateTime)<<32)|t.dwLowDateTime;};
+    return (ticks(kernel)+ticks(user))/10;
+#elif defined(CLOCK_THREAD_CPUTIME_ID) || defined(__APPLE__)
+    timespec ts{};
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID,&ts)!=0) return 0;
+    return std::uint64_t(ts.tv_sec)*1000000+std::uint64_t(ts.tv_nsec)/1000;
+#else
+    return 0;
+#endif
+}
 std::uint64_t monotonicMicros() noexcept {
     return std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -124,8 +139,8 @@ std::uint64_t framesForTicks(std::uint64_t ticks,unsigned sampleRate) noexcept {
 }
 }
 HostSession::HostSession(Loader inputLoader, RendererFactory factory,unsigned timeoutMs,DefaultsReader readDefaults,DefaultsWriter writeDefaults,SharedLoader sharedLoader,
-                         std::function<void(SessionState&)> startupReader)
-    : loader(std::move(inputLoader)), startupLoader(std::move(sharedLoader)), readStartup(std::move(startupReader)), rendererFactory(std::move(factory)), romTimeoutMs(timeoutMs), defaultsReader(std::move(readDefaults)), defaultsWriter(std::move(writeDefaults)), saved(std::make_shared<const SessionState>()), worker([this] { work(); }) {}
+                         std::function<void(SessionState&)> startupReader, std::function<bool(bool)> schedule)
+    : loader(std::move(inputLoader)), startupLoader(std::move(sharedLoader)), readStartup(std::move(startupReader)), rendererFactory(std::move(factory)), romTimeoutMs(timeoutMs), defaultsReader(std::move(readDefaults)), defaultsWriter(std::move(writeDefaults)), saved(std::make_shared<const SessionState>()), schedulingHook(std::move(schedule)), worker([this] { work(); }) {}
 HostSession::~HostSession() {
     { std::lock_guard<std::mutex> lock(mutex); romLoadEpoch->fetch_add(1,std::memory_order_relaxed);quitting = true; commands.clear(); }
     wake.signal(); worker.join();
@@ -200,6 +215,14 @@ std::unordered_map<HostSession::SharedLoader, PendingRomRequests> romRequests;
 
 }
 void retainBackgroundReaderModule(){retainReaderCode();}
+bool HostSession::restoreApplied(const std::shared_ptr<const SessionState>& request) const {
+    std::lock_guard<std::mutex> lock(mutex);
+    return request && appliedRestore.lock()==request;
+}
+void HostSession::clearRestoreError() {
+    std::lock_guard<std::mutex> lock(mutex);
+    published.romLoadError.clear();
+}
 void HostSession::rejectProjectState(const std::string& error) {
     std::lock_guard<std::mutex> lock(mutex);
     // A malformed project must not silently finish a provisional startup.
@@ -442,6 +465,7 @@ HostSession::View HostSession::view() const {
     const auto last=workerProgress.load(std::memory_order_relaxed);
     result.timings.workerStalled=streamRunning && last && !audioQueue->empty()
         && monotonicMicros()>last+500000;
+    result.traceOverflows=traceOverflows.load(std::memory_order_relaxed);
     result.underrunFrames=missingFrames.load(std::memory_order_relaxed);
     result.streamUnderrunFrames=result.underrunFrames-streamUnderrunBase;
     result.streamDroppedBlocks=result.droppedBlocks-streamDropBase;
@@ -484,6 +508,8 @@ std::uint64_t HostSession::startStream(bool running) {
     streamDropBase=droppedAudio.load(std::memory_order_relaxed);
     streamRecoveryBase=published.transportRecoveries;
     published.timings={};
+    published.losses={};
+    traceOverflows.store(0,std::memory_order_relaxed);
     workerProgress.store(0);
     published.streamBlocks=0;
     published.peakAudioQueue=published.peakWaitMicros=published.peakRenderMicros=0;
@@ -544,8 +570,12 @@ void HostSession::readAudio(float* left,float* right,unsigned frames,std::uint64
     const auto copied = outputQueue->read(left, right, frames, sampleStart, gen, streamId, latency);
     const auto firstDue = readingOrigin + latency;
     const auto grace = sampleStart < firstDue ? std::min<std::uint64_t>(frames, firstDue-sampleStart) : 0;
-    if (copied + grace < frames)
-        missingFrames.fetch_add(frames - grace - copied, std::memory_order_relaxed);
+    if (copied + grace < frames) {
+        const unsigned missing=frames-grace-copied;
+        missingFrames.fetch_add(missing,std::memory_order_relaxed);
+        if (!lossTrace->notify({gen,streamId,sampleStart+grace+copied-latency,monotonicMicros(),missing}))
+            traceOverflows.fetch_add(1,std::memory_order_relaxed);
+    }
 }
 bool HostSession::applyLifecycleCommand(const Command& command,std::unique_ptr<Machine>& machine,
                                         std::unique_ptr<SoundRenderer>& renderer,SessionState& active,
@@ -562,7 +592,7 @@ bool HostSession::applyLifecycleCommand(const Command& command,std::unique_ptr<M
         auto next=command.saved ? *command.saved : SessionState{};
         std::string warning;
         const auto firmware=loadBounded(next,command.romEpoch,&next,action==Action::Defaults,
-                                        action==Action::Relink && !next.manualDefault,&warning);
+                                        action==Action::Relink && !next.manualDefault && !next.manualFile,&warning);
         {
             std::lock_guard<std::mutex> lock(mutex);
             published.romDefaultsMessage=warning;
@@ -572,7 +602,7 @@ bool HostSession::applyLifecycleCommand(const Command& command,std::unique_ptr<M
             return false;
         }
         // Share the ROM read, never another instance's startup selection.
-        const bool fresh=action==Action::Defaults || (!next.battery && !machine);
+        const bool fresh=action==Action::Defaults || (!next.battery && !machine && !next.manualFile);
         if (readStartup && fresh) readStartup(next);
         if (romLoadEpoch->load(std::memory_order_relaxed)!=command.romEpoch)
             throw std::runtime_error("ROM loading cancelled");
@@ -585,6 +615,8 @@ bool HostSession::applyLifecycleCommand(const Command& command,std::unique_ptr<M
         }
         if(next.floppy)replacement->insertFloppy(*next.floppy->image,next.floppy->writeProtected);
         replacement->runUntil(72'000'000);
+        if (next.battery && !fresh && !next.manualDefault && replacement->snapshot().factoryInitializations)
+            throw std::runtime_error("Firmware rejected the saved battery memory");
         if ((fresh || next.manualDefault) && next.startup==SessionState::Startup::user &&
             (!replacement->faultMessage().empty() || replacement->snapshot().factoryInitializations)) {
             if (next.manualDefault) throw std::runtime_error("User default failed firmware validation");
@@ -600,6 +632,7 @@ bool HostSession::applyLifecycleCommand(const Command& command,std::unique_ptr<M
             throw std::runtime_error("ROM loading cancelled");
         machine=std::move(replacement);
         renderer=std::move(newRenderer);
+        next.manualFile=false;
         active=std::move(next);
         savedStateChanged=true;
         return true;
@@ -918,6 +951,7 @@ void HostSession::work() {
     WindowsRenderScheduling windowsScheduling;
     bool deferredControl=false, realtimeStream=false;
 #endif
+    unsigned cpuMicros=0;
     const auto publishWork=[&](const Command& command,bool control,bool idleTick,bool failed,
                                unsigned cancelledInputs,unsigned lostMidi,std::string_view status, unsigned renderMicros,
                                unsigned waitMicros, unsigned queueDepth) {
@@ -947,11 +981,16 @@ void HostSession::work() {
             pendingKeyboardCount=(machine?machine->queuedKeyboardKeys():0)+unsigned(std::count_if(commands.begin(),commands.end(),[](const auto& c){return c.action==Action::KeyboardKey;}));
         published.droppedMidi += lostMidi;
         published.recoveredReleases = recoveredReleases;
-        if (control && command.action == Action::Restore) {
+        const bool manualFile=control && command.action==Action::Relink && command.saved && command.saved->manualFile;
+        if (control && command.saved && !failed && published.romLoadError.empty()
+            && (command.action==Action::Restore || command.action==Action::Relink)
+            && (!machine || machine->faultMessage().empty()))
+            appliedRestore=command.saved;
+        if (control && (command.action == Action::Restore || manualFile)) {
             if (pendingRestore == command.saved) pendingRestore.reset();
             published.previousStateTime.reset();
             published.previousStateFile.clear();
-            if (!failed && machine && machine->faultMessage().empty()) {
+            if (!failed && published.romLoadError.empty() && machine && machine->faultMessage().empty()) {
                 published.previousStateTime = active.savedAtMs;
                 published.previousStateFile = active.loadedFileName;
             }
@@ -1010,6 +1049,8 @@ void HostSession::work() {
             if (audio.stream != stream.load(std::memory_order_relaxed)) return;
             published.audioScheduling=audioScheduling;
             workerProgress.store(monotonicMicros(),std::memory_order_relaxed);
+            if (audio.realtime)
+                lossTrace->record(audio,waitMicros,renderMicros,cpuMicros,published.losses);
             transport.recordBlock(published,audio,renderMicros,waitMicros,queueDepth);
             if(!failed) processedTicket = audio.ticket;
         }
@@ -1045,6 +1086,10 @@ void HostSession::work() {
 #if defined(_WIN32)
         if (!audioIsActive()) windowsScheduling.leave();
 #endif
+        if (schedulingHook && audioScheduling==AudioScheduling::MacWorkgroupRequested && !audioIsActive()) {
+            schedulingHook(false);
+            audioScheduling=AudioScheduling::NotRequested;
+        }
         recoverTransport();
         Command command{};
         bool control = false, idleTick=false;
@@ -1054,7 +1099,7 @@ void HostSession::work() {
             bool firmwareTimerDue=false;
             if (!quitting && !sysexWake && commands.empty() && audioQueue->empty()) {
                 std::optional<std::chrono::milliseconds> timeout;
-                bool needsDeadline=idleClock;
+                bool needsDeadline=idleClock || audioScheduling==AudioScheduling::MacWorkgroupRequested;
 #if defined(_WIN32)
                 needsDeadline=needsDeadline || windowsScheduling.active();
 #endif
@@ -1068,7 +1113,11 @@ void HostSession::work() {
                 firmwareTimerDue = !wake.wait(timeout) && timeout.has_value();
                 lock.lock();
             }
-            if (quitting) return;
+            if (quitting) {
+                lock.unlock();
+                if (schedulingHook) schedulingHook(false);
+                return;
+            }
             if (sysexResetPending) {
                 imports.clear(pendingImportCount);
                 sysexResetPending = false;
@@ -1099,6 +1148,11 @@ void HostSession::work() {
             || audio.stream != stream.load(std::memory_order_acquire))) {
             droppedAudio.fetch_add(1, std::memory_order_relaxed); continue;
         }
+        if (schedulingHook) {
+            const bool active=!control && !idleTick && renderer && audio.realtime;
+            audioScheduling=schedulingHook(active) ? AudioScheduling::MacWorkgroupRequested
+                                                   : AudioScheduling::NotRequested;
+        }
 #if defined(_WIN32)
         if (!control && !idleTick) {
             realtimeStream=audio.realtime;
@@ -1122,6 +1176,7 @@ void HostSession::work() {
         }
         status.clear();
         audioStatus = AudioStatus::Unavailable;
+        const auto cpuStart=(!control && !idleTick && audio.realtime) ? workerCpuMicros() : 0;
         const auto renderStart=std::chrono::steady_clock::now();
         const auto waitMicros = !control && !idleTick
             ? unsigned(std::min<std::uint64_t>(monotonicMicros()-audio.queuedMicros, UINT32_MAX)) : 0u;
@@ -1263,6 +1318,11 @@ void HostSession::work() {
                     machine->setPanelSwitch(3, 5, false);
                 }
                 if(!preparedBoot)machine->runUntil(start + (panel ? 24'000'000 : 72'000'000));
+                if (command.action==Action::Restore && active.battery && machine->snapshot().factoryInitializations) {
+                    renderer.reset();
+                    machine.reset();
+                    throw std::runtime_error("Firmware rejected the saved battery memory");
+                }
                 status = machine->snapshot().fault;
                 active.manualDefault=false;
                 if ((command.action==Action::Restore || command.action==Action::Relink ||
@@ -1307,6 +1367,8 @@ void HostSession::work() {
         if (command.floppyCompletion && failed) floppyMountError = status;
         const auto renderMicros=control||idleTick?0u:unsigned(std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now()-renderStart).count());
+        const auto cpuEnd=cpuStart ? workerCpuMicros() : 0;
+        cpuMicros=cpuEnd>cpuStart ? unsigned(std::min<std::uint64_t>(UINT32_MAX,cpuEnd-cpuStart)) : 0;
         publishWork(command,control,idleTick,failed,cancelledInputs,lostMidi,status,renderMicros,waitMicros,queueDepth);
         if (command.floppyCompletion) {
             command.floppyCompletion->set_value(std::move(floppyMountError));

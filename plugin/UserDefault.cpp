@@ -7,6 +7,13 @@ namespace d20::startup {
 juce::File folder() { return romLocationFile().getSiblingFile("Defaults"); }
 juce::File path() { return folder().getChildFile("D20-AB1.12-C1.11.defaultstate"); }
 static juce::File marker() { return folder().getChildFile("start-with-default"); }
+static juce::File extraBlock() { return folder().getChildFile("extra-audio-block"); }
+bool stabilityBuffer() { return extraBlock().existsAsFile(); }
+bool setStabilityBuffer(bool enabled) {
+    Writer writer;
+    if (!writer.acquired) return false;
+    return enabled ? extraBlock().create().wasOk() : extraBlock().deleteFile();
+}
 bool resumeOnLaunch() { return !marker().existsAsFile(); }
 bool setResumeOnLaunch(bool resume) {
     Writer writer;
@@ -40,7 +47,9 @@ DefaultInfo read(const juce::File& file, SessionState& sound) {
 
 juce::String write(const juce::File& file,const SessionState& sound,bool enabled) {
     if (file.getParentDirectory().createDirectory().failed()) return "Cannot create the user default folder.";
-    auto data=encodeState(sound);
+    juce::MemoryBlock data;
+    try { data=encodeState(sound); }
+    catch (const std::runtime_error& e) { return juce::String("Cannot save the user default. ")+e.what(); }
     const Byte mode=enabled ? 1 : 0;
     data.insert(&mode,1,0);
     const auto hash=juce::SHA256(data).getRawData();
@@ -88,6 +97,8 @@ bool D20Processor::defaultReady(const d20::HostSession::View& view) const {
 
 juce::String D20Processor::changeDefault(d20::startup::Action action,bool confirmed) {
     using namespace d20::startup;
+    if ((action==Action::save || action==Action::restore) && unresolvedState())
+        return "Resolve or discard the previous state in Config first.";
     const auto file=path();
     Writer writer;
     if (!writer.acquired) return "Cannot lock the user default folder. Check permissions or try again.";

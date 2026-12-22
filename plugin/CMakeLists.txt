@@ -92,3 +92,18 @@ if(APPLE)
     include(HostedMouse.cmake)
     add_test(NAME hosted_click COMMAND D20ShellTest --hosted-click)
 endif()
+
+# Compatibility is mandatory for both installer platforms.
+add_test(NAME d20_state_compatibility COMMAND D20ShellTest --compatibility
+    "${CMAKE_SOURCE_DIR}/tests/compatibility")
+set_tests_properties(d20_state_compatibility PROPERTIES LABELS compatibility TIMEOUT 90)
+if(APPLE OR WIN32)
+    set(identity_args "$<TARGET_FILE_DIR:D20Emulator_VST3>/../Resources/moduleinfo.json")
+    if(APPLE)
+        list(APPEND identity_args "$<TARGET_BUNDLE_DIR:D20Emulator_VST3>/Contents/Info.plist"
+                                  "$<TARGET_BUNDLE_DIR:D20Emulator_AU>/Contents/Info.plist")
+    endif()
+    add_test(NAME d20_plugin_identity COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_SOURCE_DIR}/tests/plugin_identity.py" ${identity_args})
+    set_tests_properties(d20_plugin_identity PROPERTIES LABELS compatibility)
+endif()
