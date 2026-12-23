@@ -3,7 +3,7 @@
 These files are immutable synthetic data. The outer Base64 is only for
 source control. Tests decode it and never regenerate a fixture.
 
-The two public tags and six additional source revisions identified in local
+The three public tags and six additional source revisions identified in local
 build archives were checked. The older archives establish writer behaviour,
 not the publication status of each build. Available Mac and Windows bundle
 metadata agreed on the VST3 class IDs. The Mac bundles also agreed on AU
@@ -20,6 +20,7 @@ were checked against the processor source. No earlier public tag was found.
 | 0.1.57 | a4a6e66 | edits |
 | v0.1.58 | db69dea | edits |
 | v0.1.59 | 147c1ce | edits |
+| v0.1.60 | 591b9be | edits |
 
 Each revision's StateCodec and session declaration were compiled with JUCE
 8.0.15 on macOS. For the later group the UserDefault read/write functions

@@ -81,6 +81,7 @@ private:
     std::unique_ptr<juce::FileChooser> chooser;
     d20::HostSession::View current;
     std::uint64_t observedCompletion = 0,pickerSerial=0;
+    juce::String diagnosticReport() const;
     juce::String audioDiagnostics(const d20::HostSession::View&) const;
     struct FloppyControls {
         int drive;

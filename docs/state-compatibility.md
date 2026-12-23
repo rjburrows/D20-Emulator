@@ -80,3 +80,21 @@ DAW owns track routing, automation assignments and device connections.
    standalone restart, default selection, cancellation and private disks.
    Check firmware readback and host routing separately. Keep private sessions,
    banks, ROMs and user paths out of the repository.
+
+## 0.1.61 safeguards
+
+Standalone automatic resume checks the engine and transfer status before
+encoding and again before replacing preferences. A pending restore, fault,
+active input, partial frame, stopped input, queued file or physical write can
+block the save. A missing engine cannot replace an existing session. Stop
+the sender, reset input, resend the whole transfer and wait for the queue to
+clear. Resetting alone cannot undo data already accepted by the firmware.
+The emulator cannot detect a missing final message between otherwise complete
+independent dumps. Keep backups.
+
+DAW saves retain unresolved project bytes separately. A discard confirmation
+applies only to the request that opened it. The state format, startup modes,
+User Default and ROM-location preferences remain unchanged. Native AU and
+VST3 automated tests exercise immediate retention of an unresolved historical
+bank. A host project save, quit and reopen with working ROMs remains a manual
+acceptance check.

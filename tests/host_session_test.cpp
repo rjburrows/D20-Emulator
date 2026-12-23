@@ -524,6 +524,12 @@ int main() {
     check(host.submit(d20::HostSession::Action::Load, bad), "load not queued");
     auto fault = finished(host, 2);
     check(fault.loaded && !fault.machine.fault.empty() && fault.status == fault.machine.fault, "machine fault not surfaced");
+    check(!host.tapPanel(3,4) && !host.keyboardKey(60,true) && !host.resumeTicket(false),
+          "faulted machine accepted panel, audition or resume");
+    host.partialSysex(3);
+    check(host.view().sysexInput.stopped && !host.view().sysexInput.partialBytes,
+          "faulted machine retained partial MIDI activity");
+    host.resetSysexInput();
     fault.machine.fault.clear();
     check(!host.view().machine.fault.empty(), "snapshot aliases worker state");
     check(isolated.view().completed == 0 && !isolated.view().loaded, "sessions share state");

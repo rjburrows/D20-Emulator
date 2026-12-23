@@ -41,7 +41,7 @@ Status shows queued packets/bytes, estimated queued wire/pacing time, packets
 sent to UART and rejections. Its tooltip provides queue peak, partial-frame size,
 checksum/framing/overflow/receiver counters and the last Roland header. Match the
 device byte to the original MIDI Exclu Unit# setting. **Config → Copy diagnostics**
-includes counters and persistent error text. UART delivery is not firmware
+includes counters and fixed recovery guidance. Raw error text stays local. UART delivery is not firmware
 acceptance or proof that data was saved.
 
 ## Load a SysEx dump from a file

@@ -104,6 +104,8 @@ public:
     void rejectProjectState(const std::string&);
     void reportError(const std::string& message);
     View view() const;
+    // A save must span a quiet interval, including the final UART drain.
+    std::optional<std::uint64_t> resumeTicket(bool replacing) const;
     std::uint64_t startStream(bool running=true);
     std::uint64_t audioGeneration() const noexcept { return generation.load(std::memory_order_acquire); }
     bool enqueueAudio(const AudioBlock& block) noexcept;
@@ -167,6 +169,8 @@ private:
     std::atomic<unsigned> inputRoute{0};
     SysexInput sysexInput; // Selected-port FIFO; protected by mutex.
     std::atomic<bool> sysexWake{false};
+    std::uint64_t transferRevision=0;
+    bool hostSysexPending=false;
     bool sysexResetPending=false,sysexFileInFlight=false;
     std::unique_ptr<RenderedFifo> outputQueue = std::make_unique<RenderedFifo>();
     std::uint64_t readingGeneration = 0, readingStream = 0, readingOrigin = 0;

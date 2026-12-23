@@ -62,7 +62,26 @@ D20Editor::D20Editor(D20Processor& p) : AudioProcessorEditor(p), d20Processor(p)
     sysexInputStatus.setColour(juce::Label::textColourId,juce::Colours::lightgrey);sysexInputStatus.setFont(juce::FontOptions(12.0f));sysexInputStatus.setMinimumHorizontalScale(1.0f);
     for(auto* button:{&configMenu,&sysexMenu,&floppyMenu,&toolsMenu})addAndMakeVisible(button);
     configMenu.setComponentID("menu.config");sysexMenu.setComponentID("menu.sysex");floppyMenu.setComponentID("menu.floppy");
-    toolsMenu.setComponentID("menu.tools");toolsMenu.onClick=[this]{juce::PopupMenu menu;menu.addItem(1,"Export Rhythm...");menu.addItem(2,"Export Song...");menu.addItem(3,"D-110 Export...");juce::Component::SafePointer<D20Editor> safe(this);menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&toolsMenu),[safe](int choice){if(safe&&choice)safe->showTools(unsigned(choice));});};
+    toolsMenu.setComponentID("menu.tools");
+    toolsMenu.onClick=[this]{
+        juce::PopupMenu menu;
+        menu.addItem(1,"Export Rhythm...");
+        menu.addItem(2,"Export Song...");
+        menu.addItem(3,"D-110 Export...");
+        menu.addSeparator();
+        menu.addItem(4,"Diagnostics...");
+        juce::Component::SafePointer<D20Editor> safe(this);
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&toolsMenu),[safe](int choice){
+            if(!safe || !choice) return;
+            if(choice!=4) return safe->showTools(unsigned(choice));
+            const auto report=safe->diagnosticReport();
+            juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::NoIcon,
+                "D-20 Diagnostics",report,"Copy diagnostics","Close",safe.getComponent(),
+                juce::ModalCallbackFunction::create([report](int result){
+                    if(result) juce::SystemClipboard::copyTextToClipboard(report);
+                }));
+        });
+    };
     firmware.setComponentID("rom.firmware");presets.setComponentID("rom.presets");
     configMenu.onClick=[this]{showSettings(0);};sysexMenu.onClick=[this]{showSettings(1);};floppyMenu.onClick=[this]{showSettings(2);};
     settings->page(0).addAndMakeVisible(showKeyboard);
@@ -172,7 +191,8 @@ D20Editor::D20Editor(D20Processor& p) : AudioProcessorEditor(p), d20Processor(p)
             loadError="Could not save audio buffer preference";
         }
     };
-    settings->page(0).addAndMakeVisible(copyDiagnostics);copyDiagnostics.onClick=[this]{const auto input=d20Processor.session.view().sysexInput;juce::SystemClipboard::copyTextToClipboard(juce::String("D-20 Emulator ")+JucePlugin_VersionString+"\n"+juce::SystemStats::getOperatingSystemName()+"\n"+diagnostics.getText()+"\n"+audioDiagnostics(d20Processor.session.view())+"\n"+status.getText()+"\n"+juce::String(current.romDefaultsMessage)+"\n"+configPaths.getText()+"\nSysEx input: received="+juce::String(input.received)+" UART="+juce::String(input.sent)+" rejected="+juce::String(input.rejected)+" queued="+juce::String(input.queuedFrames)+" bytes="+juce::String(input.queuedBytes)+" peak="+juce::String(input.highWaterBytes)+" checksum="+juce::String(input.checksumErrors)+" framing="+juce::String(input.framingErrors)+" overflow="+juce::String(input.overflowErrors)+" receiver="+juce::String(input.firmwareErrors)+" safePacing="+juce::String(int(input.safePacing))+"\n"+juce::String(input.error));};
+    settings->page(0).addAndMakeVisible(copyDiagnostics);
+    copyDiagnostics.onClick=[this]{juce::SystemClipboard::copyTextToClipboard(diagnosticReport());};
     settings->page(0).addAndMakeVisible(cancelRom);cancelRom.setComponentID("rom.cancel");cancelRom.onClick=[this]{d20Processor.session.cancelRomLoad();};
     addAndMakeVisible(panel);
     status.setColour(juce::Label::textColourId, juce::Colours::whitesmoke);
@@ -330,7 +350,7 @@ juce::String D20Editor::audioDiagnostics(const d20::HostSession::View& view) con
         + ", unavailable " + juce::String(rejects.unavailable.load())
         + ", output " + juce::String(rejects.output.load())
         + ", direct " + juce::String(rejects.direct.load())
-        + (view.lastAudioError.empty() ? juce::String{} : "\nLast audio error: " + juce::String(view.lastAudioError))
+        + (view.lastAudioError.empty() ? juce::String{} : "\nAudio fault recorded. Check the audio device and restart audio.")
         + (scheduling.isEmpty() ? juce::String{} : "\nAudio scheduling: " + scheduling)
         + losses;
 }

@@ -25,3 +25,8 @@ their rights in the original instrument, firmware, sounds and documentation.
 This project has no affiliation with or endorsement from Roland Corporation.
 The included software licenses govern use and redistribution of the emulator.
 See Documentation/Source/docs/licensing.md for credits and source details.
+
+Use Tools > Diagnostics or Config > Copy diagnostics when reporting problems.
+Include the build revision and audio settings. Finish SysEx before closing.
+If a session cannot load, relink both ROM folders in Config and retry before
+discarding it. Keep a separate backup of projects and floppy images.

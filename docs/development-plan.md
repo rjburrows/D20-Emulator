@@ -1,6 +1,6 @@
 # Development plan
 
-**Current build: 0.1.60, experimental preview.** This document retains chronological checkpoints;
+**Current build: 0.1.61, experimental preview.** This document retains chronological checkpoints;
 older “pending” statements apply to their named versions. Current contracts,
 review findings and memory/function cross-references are in
 [the validation audit](validation-audit.md). AU on macOS is also a release target.
@@ -1846,3 +1846,15 @@ Click the slot or eject button to select an image for an empty virtual drive
 or confirm ejection of the mounted image. Right-click still opens the full
 menu. See [floppy operation](virtual-floppy-plan.md) and the
 [0.1.60 downloads](https://github.com/rjburrows/D20-Emulator/releases/tag/v0.1.60).
+
+## 0.1.61 experimental preview
+
+- Let unavailable and faulted workers sleep while replacement commands still wake them.
+- Guard standalone resume across serialization and SysEx interruptions.
+- Add revision-aware, privacy-filtered diagnostics and a ROM discovery indication.
+- Exercise Config and floppy navigation, native plug-in recovery, installer
+  identity and published-version rejection.
+- Record [two synthetic performance runs](instance-performance.md). The existing
+  pipeline and optional stability buffer remain unchanged.
+
+[0.1.61 downloads](https://github.com/rjburrows/D20-Emulator/releases/tag/v0.1.61)

@@ -2,7 +2,7 @@
 
 ![D-20 Emulator standalone app with the front panel, LCD and keyboard visible](docs/images/d20-standalone.png)
 
-An independent, firmware-driven Roland D-20 emulator. **Version 0.1.60 is an experimental preview**, with Standalone and VST3 builds for macOS/Windows and
+An independent, firmware-driven Roland D-20 emulator. **Version 0.1.61 is an experimental preview**, with Standalone and VST3 builds for macOS/Windows and
 an AU build for macOS. The original firmware drives the panel, sound selection,
 MIDI handling and sequencer. The adapter connects it to LA synthesis, optional
 BOSS reverb and modern audio hosts. This preview is intended for personal
@@ -54,10 +54,10 @@ and its Munt-based LA32 renderer with BOSS reverb support.
 
 ## Download installers
 
-[D-20 Emulator 0.1.60 pre-release](https://github.com/rjburrows/D20-Emulator/releases/tag/v0.1.60) · No GitHub account required.
+[D-20 Emulator 0.1.61 pre-release](https://github.com/rjburrows/D20-Emulator/releases/tag/v0.1.61) · No GitHub account required.
 
-- [macOS universal installer (.pkg)](https://github.com/rjburrows/D20-Emulator/releases/download/v0.1.60/D20Emulator-0.1.60-macOS-universal.pkg) for Apple silicon and Intel
-- [Windows x64 installer (.exe)](https://github.com/rjburrows/D20-Emulator/releases/download/v0.1.60/D20Emulator-0.1.60-Windows-x64-Setup.exe)
+- [macOS universal installer (.pkg)](https://github.com/rjburrows/D20-Emulator/releases/download/v0.1.61/D20Emulator-0.1.61-macOS-universal.pkg) for Apple silicon and Intel
+- [Windows x64 installer (.exe)](https://github.com/rjburrows/D20-Emulator/releases/download/v0.1.61/D20Emulator-0.1.61-Windows-x64-Setup.exe)
 
 For manual installation ZIPs and SHA-256 checksums, expand **Assets** on the
 pre-release page. The source archives contain code only. Supply your own ROMs.
@@ -89,6 +89,15 @@ The end-user installation needs no Python, JUCE SDK or developer tools. Some
 floppy-image operations additionally need a separately installed [FluxEngine](https://github.com/davidgiven/fluxengine) CLI.
 Current development packages are not publicly signed/notarized. See
 [installation, updates and removal](docs/installation.md) for all requirements.
+
+## Diagnostics and recovery in 0.1.61
+
+Use
+**Tools → Diagnostics** or **Config → Copy diagnostics** to identify the Git
+revision and check audio, ROM, media and transfer status. Let transfers finish
+before quitting. [Session recovery](docs/state-compatibility.md) explains how to
+protect the last good resume. See the [multi-instance measurements](docs/instance-performance.md)
+and [release policy](docs/packaging.md#version-policy).
 
 ## Audio stability in 0.1.60
 

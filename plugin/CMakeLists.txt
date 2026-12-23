@@ -31,6 +31,13 @@ if(APPLE)
 endif()
 include(../cmake/MacStandaloneWindow.cmake)
 use_mac_standalone_window(D20Emulator_Standalone "${D20_PREPARED_JUCE}/modules")
+add_custom_target(D20Revision
+    COMMAND "${CMAKE_COMMAND}" "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/D20Revision.h"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/Revision.cmake"
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/D20Revision.h" VERBATIM)
+add_dependencies(D20Emulator D20Revision)
+target_include_directories(D20Emulator PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_sources(D20Emulator PRIVATE PluginProcessor.cpp PluginEditor.cpp SettingsPages.cpp FrontPanel.cpp UserDefault.cpp RomLoader.cpp StateCodec.cpp FloppyManager.cpp ToolsManager.cpp)
 target_compile_definitions(D20Emulator PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
 target_link_libraries(D20Emulator PRIVATE d20_machine d20_renderer d20_tools juce::juce_audio_utils juce::juce_cryptography
@@ -82,6 +89,9 @@ if(APPLE)
                 "$<TARGET_BUNDLE_DIR:${D20_BUNDLE_TARGET}>/Contents/Resources/Licenses"
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_SOURCE_DIR}/LICENSE"
                 "$<TARGET_BUNDLE_DIR:${D20_BUNDLE_TARGET}>/Contents/Resources/Licenses/D20-LICENSE.txt"
+            # Finder metadata can reappear on generated bundles in synced folders.
+            COMMAND /usr/bin/xattr -drs com.apple.FinderInfo "$<TARGET_BUNDLE_DIR:${D20_BUNDLE_TARGET}>"
+            COMMAND /usr/bin/xattr -drs com.apple.ResourceFork "$<TARGET_BUNDLE_DIR:${D20_BUNDLE_TARGET}>"
             COMMAND /usr/bin/codesign --force --deep --sign - "$<TARGET_BUNDLE_DIR:${D20_BUNDLE_TARGET}>"
             VERBATIM)
     endforeach()
@@ -91,6 +101,17 @@ if(APPLE)
     target_sources(D20ShellTest PRIVATE ../tests/hosted_click_mac.mm)
     include(HostedMouse.cmake)
     add_test(NAME hosted_click COMMAND D20ShellTest --hosted-click)
+    add_executable(D20NativeState ../tests/native_state_mac.mm)
+    target_include_directories(D20NativeState PRIVATE
+        "${D20_JUCE_SOURCE_DIR}/modules/juce_audio_processors_headless/format_types/VST3_SDK")
+    target_compile_options(D20NativeState PRIVATE -fobjc-arc)
+    target_link_libraries(D20NativeState PRIVATE "-framework Cocoa" "-framework AudioToolbox")
+    foreach(format IN ITEMS AU VST3)
+        add_test(NAME native_state_${format} COMMAND D20NativeState ${format}
+            "$<TARGET_FILE:D20Emulator_${format}>" "${CMAKE_SOURCE_DIR}/tests/compatibility/edits/bank.xml.b64")
+        set_tests_properties(native_state_${format} PROPERTIES TIMEOUT 30 LABELS compatibility
+            ENVIRONMENT "D20_TEST_ROM_LOCATIONS=${CMAKE_CURRENT_BINARY_DIR}/isolated-${format}.xml")
+    endforeach()
 endif()
 
 # Compatibility is mandatory for both installer platforms.

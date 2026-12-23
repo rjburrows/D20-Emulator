@@ -1,4 +1,16 @@
-# Public-readiness review and 0.1.38 follow-up
+# 0.1.61 preview checklist
+
+- [x] Increment the application patch version, check all tags and align download links.
+- [ ] Run the [test procedures](testing.md) and the [packaging audit](packaging.md).
+- [ ] Reopen copies of actual Logic AU and VST3 projects. Verify temporary edits,
+      saved patches, level, disk, MIDI, IAC transfers, suspend and restart.
+- [ ] Test Windows and Mac in-place upgrades over 0.1.60, including the previous
+      VST3 destination, preferences, ROMs, standalone resume and User Default.
+- [ ] Repeat the [load matrix](instance-performance.md) on real devices and check
+      high-load underruns before recommending instance counts.
+- [ ] Compare release manifests and test anonymous downloads after publication.
+
+## Historical review and 0.1.38 follow-up
 
 Reviewed 2026-11-22, starting from clean commit `98e526e`. Review corrections
 are described below; this document does not certify every code path, OS or DAW.

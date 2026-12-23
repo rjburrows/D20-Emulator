@@ -243,3 +243,16 @@ not confirm whether macOS accepted membership.
   key follow, velocity, short and sustained notes and independent partials
   across two parts. The 2 ms RMS windows guard the current renderer's
   response to the synthetic input. They are not a physical D-20 reference.
+
+## 0.1.61 compatibility checks
+
+Run CTest on the complete build. On macOS `native_state_AU` and
+`native_state_VST3` load the local binary factories directly, without installing
+them. They use AU ClassInfo and VST3 component streams for a synthetic bank.
+The processor suite separately checks missing ROMs, malformed states, the full
+memory arrays, standalone resume, User Default, interrupted input, stale
+confirmations and repeated Config/Floppy navigation. Run
+`ctest --test-dir build/juce -R d20_state_compatibility --repeat until-fail:10`
+for repeated recovery checks. Confirm normal startup and failed relinking
+manually as well. See [performance procedure](instance-performance.md) and
+[the release checklist](release-readiness.md).

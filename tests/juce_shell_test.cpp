@@ -22,7 +22,23 @@
 #include <iostream>
 #include <stdexcept>
 
+namespace { void check(bool,const char*); }
 struct D20DialogTest {
+    static void startup(D20Editor& editor) {
+        editor.showSettings(0);
+        check(editor.firmware.isVisible() && editor.presets.isVisible() && editor.copyDiagnostics.isVisible(),
+              "startup hid Config controls");
+        check(editor.configPaths.getText().contains("Loading ROMs")==editor.current.romLoading,
+              "stale discovery indication");
+        const auto report=editor.diagnosticReport();
+        check(report.contains("Git ") && report.contains("SysEx input") && report.contains("Session:")
+              && !report.contains("PRIVATE_SENTINEL") && !report.contains(juce::File::getSpecialLocation(
+                  juce::File::userHomeDirectory).getFullPathName()),"diagnostic privacy/fields");
+        editor.settings->close();
+        editor.showSettings(2);
+        check(editor.floppyDrive.isVisible(),"startup hid floppy drive");
+        editor.settings->close();
+    }
     static bool insertShortcut(D20Editor& editor) {return editor.driveAction()==D20Editor::DriveAction::insert;}
     static bool disabledShortcut(D20Editor& editor) {return editor.driveAction()==D20Editor::DriveAction::none;}
     static auto ejectShortcut(D20Editor& editor) {
@@ -892,6 +908,7 @@ void callback(D20Processor& processor) {
 #include "panel_perf_test.h"
 #include "state_compatibility.h"
 #include "callback_timing_test.h"
+#include "release_matrix.h"
 #include "processor_stress_test.h"
 #if JUCE_MAC
 void checkHostedClick();
@@ -911,6 +928,12 @@ int main(int argc, char** argv) {
             compatibility::run(juce::File(juce::String::fromUTF8(argv[2])));
             return 0;
         }
+#if JUCE_MAC
+        if (argc==4 && std::string_view(argv[1])=="--release-matrix") {
+            releaseMatrix(juce::File(argv[2]),juce::File(argv[3]));
+            return 0;
+        }
+#endif
         if (argc==4 && std::string_view(argv[1])=="--callback-timing") {
             callbackMatrix(juce::File(argv[2]),juce::File(argv[3]));
             return 0;

@@ -1,7 +1,7 @@
 # Development history through 0.1.37
 
 See the [development plan and release checkpoints](development-plan.md) for the
-chronological record through 0.1.60.
+chronological record through 0.1.61.
 
 This is an archived set of bring-up and release checkpoints. Statements such as
 “audio remains silent” describe the named earlier version, not the current app.

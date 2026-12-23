@@ -300,10 +300,29 @@ void D20Processor::getStateInformation(juce::MemoryBlock& data) {
 }
 bool D20Processor::saveResume(juce::PropertySet& settings) {
     const std::lock_guard lock(stateCacheMutex);
-    if (unresolvedLocked() || session.view().busy) return false;
-    juce::MemoryBlock data;
-    writeStateLocked(data);
-    settings.setValue("filterState",data.toBase64Encoding());
+    if (wrapperType!=wrapperType_Standalone || unresolvedLocked()) return false;
+    const auto file=tools->sysexFileView();
+    if (file.busy) return false;
+    const bool replacing=settings.getValue("filterState").isNotEmpty();
+    const auto ticket=session.resumeTicket(replacing);
+    if (!ticket) return false;
+    juce::String encoded;
+    try {
+        juce::MemoryBlock data;
+        writeStateLocked(data);
+        if (!data.getSize() || data.getSize()>d20::stateLimit) return false;
+        const auto decoded=d20::decodeState(data.getData(),int(data.getSize()));
+        if (replacing && !decoded.battery) return false;
+        encoded=data.toBase64Encoding();
+        juce::MemoryBlock check;
+        if (encoded.isEmpty() || !check.fromBase64Encoding(encoded) || check!=data) return false;
+    } catch (const std::exception&) {
+        return false;
+    }
+    const auto after=tools->sysexFileView();
+    if (after.busy || after.completed!=file.completed || session.resumeTicket(replacing)!=ticket)
+        return false;
+    settings.setValue("filterState",encoded);
     return true;
 }
 void D20Processor::writeStateLocked(juce::MemoryBlock& data) {

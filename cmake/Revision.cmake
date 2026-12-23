@@ -1,0 +1,12 @@
+execute_process(COMMAND git rev-parse --short=12 HEAD OUTPUT_VARIABLE revision
+                OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if(NOT revision MATCHES "^[0-9a-f]+$")
+    set(revision "unknown")
+else()
+    execute_process(COMMAND git diff-index --quiet HEAD -- RESULT_VARIABLE changed ERROR_QUIET)
+    if(changed)
+        string(APPEND revision "-modified")
+    endif()
+endif()
+file(WRITE "${OUT}.tmp" "#define D20_REVISION \"${revision}\"\n")
+configure_file("${OUT}.tmp" "${OUT}" COPYONLY)

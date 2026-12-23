@@ -156,3 +156,25 @@ environment.
 Implementation references: [Inno architecture rules](https://jrsoftware.org/ishelp/topic_setup_architecturesinstallin64bitmode.htm),
 [CMake MSVC runtime property](https://cmake.org/cmake/help/latest/prop_tgt/MSVC_RUNTIME_LIBRARY.html),
 and the pinned JUCE checkout's README and license notices.
+
+## Version policy
+
+Ordinary local builds retain the current application version. Diagnostics
+includes the short Git revision, with a modified marker for tracked edits.
+The D-20, U-110 and U-220 number releases independently. For changed binaries,
+increment the CMake patch version before distribution. Align the app, plug-ins,
+installer, documentation, GitHub tag and release. Never replace, delete or move
+a published tag. Reserve revision suffixes such as `-r2` for exceptional
+packaging-only corrections using identical, previously verified binaries.
+
+Fetch tags before distribution with `git fetch --tags`. Actions checks out full
+history. The package command rejects previously tagged versions, including
+revision-only tags, for both ZIP and installer output. A source-only development
+build does not require an increment. For historical validation run
+`python3 tools/package_release.py --build-dir build/release --juce-source "$JUCE" --dry-run`.
+This audits a temporary payload without producing downloads. Build from a
+clean checkout outside synced folders when possible. On macOS staging removes
+Finder metadata, verifies signatures, and checks expanded package receipts,
+upgrade flags, destination files and hashes against the manual payload.
+Windows retains its AppId, publisher, application folder and previous VST3 path.
+Never ship local preferences, default states or ROMs.

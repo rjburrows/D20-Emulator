@@ -31,6 +31,13 @@ def run(*args, **kwargs):
         raise
 
 
+def check_release_version(version, tags):
+    """The numeric application version belongs to one published binary build."""
+    for tag in tags:
+        if re.fullmatch(r"v?" + re.escape(version) + r"(?:-r[0-9]+)?", tag):
+            raise ValueError(f"{tag} already uses {version}. Increment the CMake project version before distribution.")
+
+
 def digest(path):
     h = hashlib.sha256()
     with path.open("rb") as stream:
@@ -172,8 +179,11 @@ def stage_binaries(artifacts, stage, system, version):
             minimums.extend(re.findall(r"\bminos\s+(\d+\.\d+(?:\.\d+)?)", load))
             minimums.extend(re.findall(r"cmd LC_VERSION_MIN_MACOSX\s+cmdsize \d+\s+version (\S+)", load))
             check_macos_dependencies(binary)
-            run("codesign", "--verify", "--deep", "--strict", src)
-            shutil.copytree(src, stage / output / src.name, symlinks=True)
+            # Cloud folders may restore FinderInfo even after signing. Verify the
+            # exact staged copy without file-provider metadata. Never re-sign it.
+            target = stage / output / src.name
+            shutil.copytree(src, target, symlinks=True, copy_function=shutil.copy)
+            run("codesign", "--verify", "--deep", "--strict", target)
         if len(architectures) != 1 or not minimums:
             raise ValueError("Mismatched architectures or missing macOS deployment target")
         archs = next(iter(architectures))
@@ -202,6 +212,36 @@ def make_zip(stage, output):
                 z.write(path, stage.name + "/" + path.relative_to(stage).as_posix())
 
 
+MAC_DESTINATIONS = {"Standalone": "Applications", "AU": "Library/Audio/Plug-Ins/Components",
+                    "VST3": "Library/Audio/Plug-Ins/VST3", "Documentation": "Library/Application Support/D20Emulator"}
+
+
+def verify_mac_installer(output, stage, version, work):
+    """Check the receipts and every installed file against the manual payload."""
+    expanded = work / "expanded"
+    run("pkgutil", "--expand-full", output, expanded)
+    for component, location in MAC_DESTINATIONS.items():
+        folder = expanded / (component + ".pkg")
+        info = ET.parse(folder / "PackageInfo").getroot()
+        identifier = "org.rolandmidi.d20emulator." + component.lower()
+        if (info.get("identifier") != identifier or info.get("version") != version
+                or info.get("install-location") != "/" or info.get("relocatable") != "false"):
+            raise ValueError(f"Unexpected receipt or relocation metadata for {component}")
+        if component != "Documentation":
+            bundle = info.find("bundle")
+            identity = "org.rolandmidi.d20emulator"
+            if (bundle is None or bundle.get("id") != identity
+                    or bundle.get("CFBundleShortVersionString") != version
+                    or info.find(f"upgrade-bundle/bundle[@id='{identity}']") is None):
+                raise ValueError(f"Invalid bundle upgrade metadata for {component}")
+        expected = {Path(location) / p.relative_to(stage / component): digest(p)
+                    for p in (stage / component).rglob("*") if p.is_file()}
+        payload = folder / "Payload"
+        actual = {p.relative_to(payload): digest(p) for p in payload.rglob("*") if p.is_file()}
+        if not expected or expected != actual:
+            raise ValueError(f"Installer files differ from the ZIP payload for {component}")
+
+
 def mac_installer(stage, output, version, arch, minimum, work, identity):
     distribution = ET.Element("installer-gui-script", minSpecVersion="2")
     ET.SubElement(distribution, "title").text = PRODUCT
@@ -211,9 +251,7 @@ def mac_installer(stage, output, version, arch, minimum, work, identity):
     allowed = ET.SubElement(ET.SubElement(distribution, "volume-check", script="true"), "allowed-os-versions")
     ET.SubElement(allowed, "os-version", min=minimum)
     outline = ET.SubElement(distribution, "choices-outline")
-    destinations = {"Standalone": "Applications", "AU": "Library/Audio/Plug-Ins/Components",
-                    "VST3": "Library/Audio/Plug-Ins/VST3", "Documentation": "Library/Application Support/D20Emulator"}
-    for component, location in destinations.items():
+    for component, location in MAC_DESTINATIONS.items():
         root = work / (component + "-root")
         shutil.copytree(stage / component, root / location)
         identifier = "org.rolandmidi.d20emulator." + component.lower()
@@ -247,6 +285,7 @@ def main(argv=None):
     p.add_argument("--juce-source", required=True, type=Path)
     p.add_argument("--config", default="Release", choices=["Release"])
     p.add_argument("--output", type=Path, help="Default: BUILD/packages")
+    p.add_argument("--dry-run", action="store_true", help="Validate historical payloads without writing distributions")
     p.add_argument("--format", choices=["all", "zip"], default="all")
     p.add_argument("--iscc", default="ISCC", help="Inno Setup 6.3+ compiler path (Windows)")
     p.add_argument("--installer-identity", help="macOS Developer ID Installer identity (bundles must already be signed)")
@@ -263,8 +302,11 @@ def main(argv=None):
     true_values = {"1", "ON", "TRUE", "YES"}
     if system == "Windows" and (meta["msvc"].upper() not in true_values or meta["static_msvc_runtime"].upper() not in true_values):
         raise ValueError("Windows releases require MSVC with D20_STATIC_MSVC_RUNTIME=ON")
+    if not args.dry_run:
+        check_release_version(version, run("git", "tag", "--list", cwd=REPO).splitlines())
     output = (args.output or build / "packages").resolve()
-    output.mkdir(parents=True, exist_ok=True)
+    if not args.dry_run:
+        output.mkdir(parents=True, exist_ok=True)
     if output == REPO or output in REPO.parents:
         raise ValueError("Output must be a dedicated release directory")
     rom_hashes = set(re.findall(r'"([0-9a-f]{64})"', (REPO / "plugin/RomLoader.cpp").read_text()))
@@ -294,21 +336,26 @@ def main(argv=None):
         (docs / "Build-info.json").write_text(json.dumps(report, indent=2) + "\n")
         hashes = audit_tree(stage, rom_hashes)
         (stage / "SHA256SUMS.txt").write_text("".join(f"{h}  {n}\n" for n, h in hashes.items()))
+        if args.dry_run:
+            print(f"Validated {label} ({len(hashes)} payload files). No distribution written.")
+            return
         targets = [output / (label + ".zip")]
         if args.format == "all":
             targets.append(output / (label + (".pkg" if system == "Darwin" else "-Setup.exe")))
-        if any(path.exists() for path in targets):
+        manifest = output / (label + "-SHA256SUMS.txt")
+        if manifest.exists() or any(path.exists() for path in targets):
             raise ValueError("Release already exists; use a fresh --output directory")
         if args.format == "all":
             if system == "Darwin":
                 mac_installer(stage, targets[1], version, arch, minimum, work, args.installer_identity)
+                verify_mac_installer(targets[1], stage, version, work)
             else:
                 run(args.iscc, f"/DAppIcon={build / 'plugin/D20Emulator_artefacts/JuceLibraryCode/icon.ico'}",
                     f"/DPayloadDir={stage}", f"/DReleaseVersion={version}",
                     f"/DOutputDir={output}", f"/DOutputName={label}-Setup",
                     REPO / "packaging/windows/D20Emulator.iss")
         make_zip(stage, targets[0])
-        (output / (label + "-SHA256SUMS.txt")).write_text(
+        manifest.write_text(
             "".join(f"{digest(path)}  {path.name}\n" for path in targets))
         print(json.dumps(report, indent=2))
         print("\n".join(str(path) for path in targets))

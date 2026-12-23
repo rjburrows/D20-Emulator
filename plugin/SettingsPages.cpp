@@ -1,4 +1,53 @@
 #include "PluginEditor.h"
+#include "D20Revision.h"
+
+// Allowlist only fixed labels and counters. Paths, LCD text and backend errors
+// may contain private project, device or user information.
+juce::String D20Editor::diagnosticReport() const {
+    const auto v=d20Processor.session.view();
+    const auto disk=d20Processor.floppies->view();
+    const auto& input=v.sysexInput;
+    const auto file=d20Processor.tools->sysexFileView();
+    static const juce::String host=juce::PluginHostType().getHostDescription();
+    juce::String report;
+    report << "D-20 Emulator " << JucePlugin_VersionString << " | Git " << D20_REVISION
+           << "\n" << juce::SystemStats::getOperatingSystemName()
+#if JUCE_ARM
+           << " ARM"
+#else
+           << " x86"
+#endif
+           << int(sizeof(void*)*8)
+           << " | " << host << " | " << juce::AudioProcessor::getWrapperTypeDescription(d20Processor.wrapperType)
+           << "\nFirmware A/B 1.12, C 1.11: "
+           << (v.romLoading ? "loading" : !v.loaded ? "unavailable - select both ROM folders in Config"
+               : !v.machine.fault.empty() ? "fault - restart in Config" : "loaded")
+           << " | BOSS reverb: " << (v.reverbReady ? "available" : "unavailable")
+           << "\n" << audioDiagnostics(v)
+           << "\nAudio errors: " << int(!v.lastAudioError.empty()) << " | MIDI output errors: " << juce::String(v.midiOutputErrors)
+           << " | Wire rejects: " << juce::String(v.droppedMidi)
+           << "\nSysEx input: " << (d20Processor.sysexInputId.isEmpty() ? "no direct port" : "direct selected")
+           << " | safe pacing=" << int(input.safePacing) << " received=" << juce::String(input.received)
+           << " UART=" << juce::String(input.sent) << " rejected=" << juce::String(input.rejected)
+           << " queued=" << juce::String(input.queuedFrames) << " files=" << juce::String(v.queuedSysexFiles)
+           << " partial=" << juce::String(input.partialBytes) << " in flight=" << int(input.inFlight)
+           << " bytes=" << juce::String(input.queuedBytes) << " peak=" << juce::String(input.highWaterBytes)
+           << " checksum=" << juce::String(input.checksumErrors) << " framing=" << juce::String(input.framingErrors)
+           << " overflow=" << juce::String(input.overflowErrors) << " receiver=" << juce::String(input.firmwareErrors)
+           << "\nFile imports accepted=" << juce::String(file.acceptedCount)
+           << " reading=" << int(file.busy) << " | Direct output interrupted=" << int(v.directInterrupted)
+           << "\nSysEx output: " << (d20Processor.sysexOutputId.isEmpty() ? "no direct port" : "direct selected")
+           << " | captured bytes=" << juce::String(v.capturedSysexBytes) << " incomplete=" << int(v.captureIncomplete)
+           << "\nFloppy: " << (disk.physicalDrive>=0 ? "physical" : "virtual")
+           << (v.machine.floppyPresent ? " inserted" : " empty")
+           << (disk.ready ? " | FluxEngine ready" : " | FluxEngine unavailable")
+           << (disk.recoveryPending ? " - save recovery image" : !v.floppyError.empty() ? " - check drive or reinsert image" : "")
+           << "\nSession: " << (d20Processor.unresolvedState() ? "unresolved - relink ROMs or reopen in original version" : "resolved");
+    if (input.stopped || v.directInterrupted || v.captureIncomplete)
+        report << "\nTransfer interrupted - stop sender, reset affected input or capture and repeat the full transfer.";
+    return report;
+}
+
 void D20Editor::refreshConfig(const FloppyManager::View& floppy) {
     const bool pending=d20Processor.stabilityActive()!=d20Processor.stabilityRequested();
     extraBlock.setButtonText(pending ? "Extra stability buffer (+1 block) — restart audio to apply"
@@ -18,9 +67,9 @@ void D20Editor::refreshConfig(const FloppyManager::View& floppy) {
     for (auto* button : {&boot, &warm}) button->setEnabled(current.loaded && !current.busy);
     firmware.setEnabled(!current.busy&&!anyPickerActive.load()); presets.setEnabled(!current.busy&&!anyPickerActive.load());
     cancelRom.setEnabled(current.romLoading);
-    configPaths.setText("Firmware ROM folder: "+firmwareFolder.getFullPathName()+"\nPresets/Reverb ROM folder: "+presetFolder.getFullPathName(),juce::dontSendNotification);
+    configPaths.setText(juce::String(current.romLoading ? "Loading ROMs… " : "")+"Firmware ROM folder: "+firmwareFolder.getFullPathName()+"\nPresets/Reverb ROM folder: "+presetFolder.getFullPathName(),juce::dontSendNotification);
     configPaths.setTooltip(configPaths.getText());
-    diagnostics.setText(juce::String("Build ")+JucePlugin_VersionString+"   MIDI: "+juce::String(current.machine.midiRxReads)+"   Lost blocks: "+juce::String(current.droppedBlocks)+"   Underrun frames: "+juce::String(current.underrunFrames)+"\nRejected MIDI: "+juce::String(d20Processor.rejectedMidiCount())+"   Wire rejects: "+juce::String(current.droppedMidi)+"   MIDI output errors: "+juce::String(current.midiOutputErrors),juce::dontSendNotification);
+    diagnostics.setText(juce::String("Build ")+JucePlugin_VersionString+" "+D20_REVISION+"   MIDI: "+juce::String(current.machine.midiRxReads)+"   Lost blocks: "+juce::String(current.droppedBlocks)+"   Underrun frames: "+juce::String(current.underrunFrames)+"\nRejected MIDI: "+juce::String(d20Processor.rejectedMidiCount())+"   Wire rejects: "+juce::String(current.droppedMidi)+"   MIDI output errors: "+juce::String(current.midiOutputErrors),juce::dontSendNotification);
     diagnostics.setTooltip(diagnostics.getText()+"\n"+audioDiagnostics(current));
     if (protectedState && !current.busy)
         settings->setMessage(status.getText()+" | Restore unresolved. Relink ROMs or open the original version.");

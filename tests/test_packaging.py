@@ -21,9 +21,22 @@ class PackagingTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
 
+    def test_published_versions(self):
+        for tag in ("v0.1.60", "0.1.60", "v0.1.60-r2", "0.1.60-r11"):
+            with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "Increment"):
+                pkg.check_release_version("0.1.60", [tag])
+        pkg.check_release_version("0.1.60", ["v0.1.6", "v0.1.600", "0.1.59-r2", "v0x1x60"])
+        self.assertIn("fetch-depth: 0", (pkg.REPO / ".github/workflows/package.yml").read_text())
+
     def test_windows_installer_metadata(self):
         script = Path(__file__).resolve().parents[1] / "packaging/windows/D20Emulator.iss"
         lines = script.read_text(encoding="utf-8").splitlines()
+        for line in (r"AppId={{33B4413A-A090-495D-B6F5-D204E6F6CB22}",
+                     r"DefaultDirName={autopf}\D-20 Emulator", "UninstallDisplayName=D-20 Emulator",
+                     r"UninstallDisplayIcon={uninstallexe}", "ArchitecturesInstallIn64BitMode=x64compatible"):
+            self.assertIn(line, lines)
+        self.assertIn(r"GetPreviousData('Vst3Path', ExpandConstant('{commoncf64}\VST3'))", " ".join(lines))
+        self.assertIn(r'DestDir: "{code:Vst3Path}\D-20 Emulator.vst3"', " ".join(lines))
         self.assertIn("AppPublisher=MIDI Vintage", lines)
         self.assertIn("AppVersion={#ReleaseVersion}", lines)
 
@@ -134,6 +147,29 @@ class PackagingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Unbundled/non-system"):
                 pkg.check_macos_dependencies(self.root / "app")
 
+    def test_mac_receipts_and_payload(self):
+        stage = self.root / "stage"
+        for name, destination in pkg.MAC_DESTINATIONS.items():
+            folder = self.root / "expanded" / (name + ".pkg")
+            target = folder / "Payload" / destination
+            target.mkdir(parents=True)
+            (stage / name).mkdir(parents=True)
+            for directory in (target, stage / name):
+                (directory / "data").write_bytes(b"same")
+            info = ET.Element("pkg-info", {"identifier": "org.rolandmidi.d20emulator." + name.lower(),
+                              "version": "1.2.3", "install-location": "/", "relocatable": "false"})
+            identity = "org.rolandmidi.d20emulator"
+            ET.SubElement(info, "bundle", id=identity, CFBundleShortVersionString="1.2.3")
+            ET.SubElement(ET.SubElement(info, "upgrade-bundle"), "bundle", id=identity)
+            ET.ElementTree(info).write(folder / "PackageInfo")
+        with patch.object(pkg, "run"):
+            pkg.verify_mac_installer("test.pkg", stage, "1.2.3", self.root)
+            with self.assertRaisesRegex(ValueError, "receipt"):
+                pkg.verify_mac_installer("test.pkg", stage, "1.2.4", self.root)
+            (stage / "AU/data").write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "ZIP payload"):
+                pkg.verify_mac_installer("test.pkg", stage, "1.2.3", self.root)
+
     def test_mac_distribution_has_components_and_disables_relocation(self):
         stage = self.root / "payload"
         work = self.root / "work"
@@ -142,18 +178,30 @@ class PackagingTests(unittest.TestCase):
             (stage / component).mkdir(parents=True)
             (stage / component / "data.txt").write_text("synthetic")
 
+        receipts = {}
         def fake_run(*args):
+            if "--identifier" in args:
+                self.assertEqual(args[args.index("--version")+1], "1.2.3")
+                self.assertEqual(args[args.index("--install-location")+1], "/")
+                root = Path(args[args.index("--root")+1])
+                receipts[args[args.index("--identifier")+1]] = next(root.rglob("data.txt")).parent.relative_to(root).as_posix()
             if args[0:2] == ("pkgbuild", "--analyze"):
                 Path(args[-1]).write_bytes(plistlib.dumps([{"BundleIsRelocatable": True}]))
             return ""
 
         with patch.object(pkg, "run", side_effect=fake_run):
             pkg.mac_installer(stage, self.root / "out.pkg", "1.2.3", "universal", "11.0", work, None)
+        self.assertEqual(receipts, {
+            "org.rolandmidi.d20emulator.standalone": "Applications",
+            "org.rolandmidi.d20emulator.au": "Library/Audio/Plug-Ins/Components",
+            "org.rolandmidi.d20emulator.vst3": "Library/Audio/Plug-Ins/VST3",
+            "org.rolandmidi.d20emulator.documentation": "Library/Application Support/D20Emulator"})
         xml = ET.parse(work / "Distribution.xml").getroot()
         self.assertEqual(xml.find("volume-check/allowed-os-versions/os-version").get("min"), "11.0")
         self.assertEqual(len(xml.findall("choice")), 4)
         self.assertEqual(xml.find("options").get("hostArchitectures"), "arm64,x86_64")
         for file in work.glob("*.plist"):
+            self.assertEqual(plistlib.loads(file.read_bytes())[0]["BundleOverwriteAction"], "upgrade")
             self.assertFalse(plistlib.loads(file.read_bytes())[0]["BundleIsRelocatable"])
 
 

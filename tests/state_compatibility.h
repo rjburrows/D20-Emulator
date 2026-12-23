@@ -110,15 +110,47 @@ void standalone(const juce::File& root,const juce::String& prefix) {
     auto manual=make(Host::wrapperType_Standalone);
     wait(*manual);
     auto previous=manual->session.savedState();
+    auto editor=std::unique_ptr<juce::AudioProcessorEditor>(manual->createEditor());
+    auto& ui=dynamic_cast<D20Editor&>(*editor);
+    manual->sysexInputId="PRIVATE_SENTINEL";
+    manual->sysexOutputId="PRIVATE_SENTINEL";
+    manual->session.reportError("PRIVATE_SENTINEL");
+    manual->session.sysexAssemblyError("PRIVATE_SENTINEL");
+    D20DialogTest::startup(ui);
+    manual->session.resetSysexInput();
     d20::loadStandaloneStateFile(*manual,bytes,file);
+    for(int n=0;n<12;++n) D20DialogTest::startup(ui);
     wait(*manual);
+    D20DialogTest::startup(ui);
     check(manual->unresolvedState() && !decode(save(*manual)).battery,"manual failure saved the candidate");
     check(previous==manual->session.savedState() && !manual->session.view().romLoadError.empty(),"failed file changed sound");
     check(manual->discardState(manual->unresolvedState()),"cancel manual retry");
+    const auto retained=prefs.getValue("filterState");
+    check(!d20::saveResume(*manual,prefs) && prefs.getValue("filterState")==retained,
+          "unavailable engine overwrote existing resume");
+    prefs.removeValue("filterState");
     check(d20::saveResume(*manual,prefs),"valid standalone save blocked");
     Bytes resaved;
     check(resaved.fromBase64Encoding(prefs.getValue("filterState")) && decode(resaved).savedAtMs>0,
           "standalone timestamp lost");
+    auto loaded=make(Host::wrapperType_Standalone);
+    wait(*loaded);
+    auto rom=std::make_shared<d20::Firmware>(defaultTests::synthetic({}));
+    check(loaded->session.submit(d20::HostSession::Action::Load,rom),"resume fixture load");
+    wait(*loaded);
+    check(loaded->session.view().loaded,"resume fixture boot");
+    auto protectedValue=prefs.getValue("filterState");
+    const auto before=loaded->session.resumeTicket(true);
+    check(before.has_value(),"no quiet resume ticket");
+    loaded->session.partialSysex(4);
+    check(!d20::saveResume(*loaded,prefs),"partial SysEx auto-saved");
+    loaded->session.sysexAssemblyError("interrupted");
+    check(!d20::saveResume(*loaded,prefs) && prefs.getValue("filterState")==protectedValue,
+          "interrupted SysEx replaced resume");
+    loaded->session.resetSysexInput();
+    for(int retry=0;retry<200 && !loaded->session.resumeTicket(true);++retry)
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    check(before!=loaded->session.resumeTicket(true) && d20::saveResume(*loaded,prefs),"resume after reset");
     Bytes huge(d20::stateLimit+1,true);
     check(file.replaceWithData(huge.getData(),huge.getSize()) && !d20::readStateFile(file,bytes),"oversized manual import");
 }

@@ -7,10 +7,10 @@ Python, JUCE and compiler tools are needed only for building, not for running.
 
 ## Download installers
 
-[D-20 Emulator 0.1.60 pre-release](https://github.com/rjburrows/D20-Emulator/releases/tag/v0.1.60) · No GitHub account required.
+[D-20 Emulator 0.1.61 pre-release](https://github.com/rjburrows/D20-Emulator/releases/tag/v0.1.61) · No GitHub account required.
 
-- [macOS universal installer (.pkg)](https://github.com/rjburrows/D20-Emulator/releases/download/v0.1.60/D20Emulator-0.1.60-macOS-universal.pkg) for Apple silicon and Intel
-- [Windows x64 installer (.exe)](https://github.com/rjburrows/D20-Emulator/releases/download/v0.1.60/D20Emulator-0.1.60-Windows-x64-Setup.exe)
+- [macOS universal installer (.pkg)](https://github.com/rjburrows/D20-Emulator/releases/download/v0.1.61/D20Emulator-0.1.61-macOS-universal.pkg) for Apple silicon and Intel
+- [Windows x64 installer (.exe)](https://github.com/rjburrows/D20-Emulator/releases/download/v0.1.61/D20Emulator-0.1.61-Windows-x64-Setup.exe)
 
 For manual installation ZIPs and SHA-256 checksums, expand **Assets** on the
 pre-release page. The source archives contain code only. Supply your own ROMs.
@@ -96,7 +96,7 @@ with a 480-sample Windows buffer, the pipeline adds 720 samples (15 ms).
 The diagnostics report peak time waiting for the audio worker, peak render
 time, input queue depth in blocks and rendered output depth in stereo frames.
 The current stream counters reset when the audio device restarts. Copy diagnostics
-also includes the last audio error and separates MIDI rejects by invalid input,
+reports whether an audio error occurred and separates MIDI rejects by invalid input,
 capacity, unavailable processing, output and direct input. On Windows,
 they also show whether the render worker obtained MMCSS Audio scheduling.
 The activity LED reports the firmware's response and can light before buffered audio
@@ -196,3 +196,17 @@ only D-20 items, not the shared VST3/Components folders. macOS package receipts
 are installation records, not an uninstaller. Neither removal process deletes
 user projects, ROMs or user-profile preferences. Leave preferences in place
 unless you deliberately want to reset them.
+
+## Checking an upgrade
+
+Close the app and DAWs, back up sessions and keep the previous installer.
+Install to the previous locations, then check plug-in discovery, user defaults,
+ROM folders, project recall and gain. Manual ZIP users should replace the
+entire bundle at its existing destination. Avoid duplicate plug-in copies.
+
+In 0.1.61, **Tools → Diagnostics** displays
+the same information as **Config → Copy diagnostics**. The report uses counters
+and fixed descriptions. Paths, port names, raw errors, LCD text and patch data
+are excluded. Re-select both ROM folders if unavailable. For a missing disk,
+save the embedded image to a new location. For interrupted physical writes,
+save the recovery image before retrying. See [recovery](state-compatibility.md).

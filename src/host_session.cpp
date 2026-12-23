@@ -393,6 +393,7 @@ bool HostSession::importSysex(std::shared_ptr<const std::vector<Byte>> bytes,boo
     if(sysexInput.active()){sysexInput.reject("File import overlaps selected-port SysEx; use one source at a time");return false;}
     if(sysexInput.stopped())return false;
     if(quitting||!published.loaded||published.busy||pendingRestore||!published.machine.fault.empty()||commands.size()>=64||pendingImportCount>=8)return false;
+    ++transferRevision;
     ++pendingImportCount;Command c{Action::MidiImport,{},{}};c.midi=std::move(bytes);c.second=filePacing?1:0;commands.push_back(std::move(c));wake.signal();return true;
 }
 bool HostSession::receiveSysex(const Byte* bytes,unsigned size){
@@ -401,7 +402,10 @@ bool HostSession::receiveSysex(const Byte* bytes,unsigned size){
         sysexInput.reject("SysEx arrived while the D-20 was unavailable or restarting");return false;
     }
     if((pendingImportCount||sysexFileInFlight)&&!sysexResetPending){sysexInput.reject("Selected-port SysEx overlaps a file import; use one source at a time");return false;}
-    const bool accepted=sysexInput.push(bytes,size);sysexWake=true;wake.signal();return accepted;
+    ++transferRevision;
+    const bool accepted=sysexInput.push(bytes,size);
+    if (!sysexWake.exchange(true)) wake.signal();
+    return accepted;
 }
 namespace {std::uint64_t midiInputMilliseconds(){return std::uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());}}
 void HostSession::sysexAssemblyError(const std::string& reason){
@@ -409,11 +413,13 @@ void HostSession::sysexAssemblyError(const std::string& reason){
 }
 void HostSession::partialSysex(unsigned size){
     std::lock_guard<std::mutex> lock(mutex);
-    if(!published.loaded||published.busy||pendingRestore){sysexInput.reject("Partial SysEx arrived while the D-20 was unavailable or restarting");return;}
-    sysexInput.partial(size,midiInputMilliseconds());sysexWake=true;wake.signal();
+    if(!published.loaded||published.busy||pendingRestore||!published.machine.fault.empty()){sysexInput.reject("Partial SysEx arrived while the D-20 was unavailable or restarting");return;}
+    ++transferRevision;
+    sysexInput.partial(size,midiInputMilliseconds());
+    if (!sysexWake.exchange(true)) wake.signal();
 }
 void HostSession::resetSysexInput(){
-    std::lock_guard<std::mutex> lock(mutex);sysexInput.reset();sysexResetPending=true;
+    std::lock_guard<std::mutex> lock(mutex);++transferRevision;sysexInput.reset();sysexResetPending=true;
     const auto queued=unsigned(std::count_if(commands.begin(),commands.end(),[](const auto& c){return c.action==Action::MidiImport;}));
     commands.erase(std::remove_if(commands.begin(),commands.end(),[](const auto& c){return c.action==Action::MidiImport;}),commands.end());pendingImportCount-=queued;
     sysexWake=true;wake.signal();
@@ -478,6 +484,15 @@ HostSession::View HostSession::view() const {
         result.audioStatus = AudioStatus::Unavailable;
     }
     return result;
+}
+std::optional<std::uint64_t> HostSession::resumeTicket(bool replacing) const {
+    std::lock_guard lock(mutex);
+    if ((replacing && !published.loaded) || published.busy || pendingRestore ||
+        published.romLoading || published.physicalFloppyWrite || !published.machine.fault.empty() ||
+        !commands.empty() || pendingImportCount || sysexInput.active() || sysexInput.stopped() ||
+        sysexResetPending || sysexFileInFlight || hostSysexPending)
+        return {};
+    return transferRevision;
 }
 std::shared_ptr<const SessionState> HostSession::soundSnapshot() const {
     std::lock_guard<std::mutex> lock(mutex);
@@ -870,6 +885,8 @@ void HostSession::work() {
                     ++lost;
                     continue;
                 }
+                ++transferRevision;
+                hostSysexPending=true;
             }
             if (machine->queueMidi(target, bytes, event.size)) continue;
             releases.remember(bytes, event.size);
@@ -1031,6 +1048,7 @@ void HostSession::work() {
             if (lamp && lamp != previousTransportLamp)
                 transportClockUntil = machine->ticks() + transportLampTimeout;
             previousTransportLamp = lamp;
+            if (hostSysexPending && !machine->queuedMidiBytes()) hostSysexPending=false;
             idleClock = releases.pending() || !inputDeadlines.empty() || machine->ticks() < panelSettleUntil
                 || sysexInput.needsService(!imports.empty()) || sysexFileInFlight
                 || machine->queuedMidiBytes() != 0 || nextMachine.floppyBusy
@@ -1096,8 +1114,10 @@ void HostSession::work() {
         unsigned cancelledInputs=0, queueDepth=0;
         {
             std::unique_lock<std::mutex> lock(mutex);
+            // Commands (including replacement ROMs) wake independently of the idle timer.
             bool firmwareTimerDue=false;
             if (!quitting && !sysexWake && commands.empty() && audioQueue->empty()) {
+                if (idleClock && (!machine || !machine->faultMessage().empty())) idleClock=false;
                 std::optional<std::chrono::milliseconds> timeout;
                 bool needsDeadline=idleClock || audioScheduling==AudioScheduling::MacWorkgroupRequested;
 #if defined(_WIN32)
@@ -1124,8 +1144,8 @@ void HostSession::work() {
             }
             transferActive = sysexInput.needsService(!imports.empty()) || sysexFileInFlight;
             if (sysexWake.load(std::memory_order_relaxed)) {
-                sysexWake.store(false, std::memory_order_relaxed);
-                if (transferActive) idleClock = true;
+                sysexWake.store(false,std::memory_order_relaxed);
+                if (transferActive && machine && machine->faultMessage().empty()) idleClock=true;
             }
             queueDepth=audioQueue->pending();
             bool runControl=!commands.empty();
@@ -1139,7 +1159,7 @@ void HostSession::work() {
                 command = std::move(commands.front()); commands.pop_front(); published.busy = !panelInput(command.action); control = true;
             } else {
                 if (!audioQueue->pop(audio)) {
-                    if(firmwareTimerDue && idleClock && machine && !audioIsActive() && machine->faultMessage().empty())idleTick=true;
+                    if(firmwareTimerDue && idleClock && !audioIsActive())idleTick=true;
                     else continue;
                 }
             }
@@ -1202,8 +1222,10 @@ void HostSession::work() {
                 idleClock = false;
                 panelSettleUntil = transportClockUntil = previousTransportLamp = 0;
                 std::lock_guard<std::mutex> lock(mutex);
-                if (sysexInput.active() || pendingImportCount || sysexFileInFlight)
+                if (hostSysexPending || sysexInput.active() || pendingImportCount || sysexFileInFlight)
                     sysexInput.fail("D-20 restart interrupted buffered SysEx");
+                hostSysexPending=false;
+                sysexFileInFlight=false;
                 imports.clear(pendingImportCount);
             }
             if(idleTick) {
